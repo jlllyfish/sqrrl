@@ -457,7 +457,7 @@ function renderFields(fields) {
     h.textContent = `Autres champs pièce justificative (${others.length})`;
     const hint = document.createElement("p");
     hint.className = "fr-text--sm fr-text-mention--grey fr-mb-1w";
-    hint.textContent = `Aucun tableur (.xlsx, .xls, .ods, .csv) trouvé dans les ${state.scanned} dossiers les plus récents. Vous pouvez les cocher : les dossiers qui en contiennent seront importés.`;
+    hint.textContent = `Aucun tableur (.xlsx, .xls, .ods, .csv, .txt) trouvé dans les ${state.scanned} dossiers les plus récents. Vous pouvez les cocher : les dossiers qui en contiennent seront importés.`;
     list.append(h, hint);
     others.forEach((f) => list.appendChild(fieldCard(f, false)));
   }

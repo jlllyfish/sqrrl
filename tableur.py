@@ -66,7 +66,28 @@ def _strip(v):
     return re.sub(r"[  ]+", " ", v).strip() if isinstance(v, str) else v
 
 
+def _decode(content: bytes) -> str:
+    for enc in ("utf-8-sig", "cp1252"):
+        try:
+            return content.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    raise ValueError("Encodage non reconnu")
+
+
+def _read_tabbed(text: str) -> pd.DataFrame:
+    """Texte tabulé : une ligne = un enregistrement. Les lignes de longueur différente sont complétées."""
+    rows = [[c if c.strip() else None for c in line.split("\t")] for line in text.splitlines()]
+    width = max(map(len, rows), default=0)
+    return pd.DataFrame([r + [None] * (width - len(r)) for r in rows], dtype=object)
+
+
 def read_raw(content: bytes, kind: str) -> pd.DataFrame:
+    if kind == "txt":
+        text = _decode(content)
+        if "\t" in text:
+            return _read_tabbed(text)
+        kind = "csv"  # .txt sans tabulation : séparateur détecté comme pour un CSV
     if kind == "csv":
         for enc in ("utf-8-sig", "cp1252"):
             try:
@@ -78,15 +99,32 @@ def read_raw(content: bytes, kind: str) -> pd.DataFrame:
     return pd.read_excel(io.BytesIO(content), header=None, engine="odf" if kind == "ods" else None)
 
 
+# Nombre décimal à la française : « 59388,570 », « -0,5 »
+_DEC_COMMA_RE = re.compile(r"^-?\d+,\d+$")
+
+
+def _to_number(s: pd.Series) -> pd.Series:
+    """Conversion numérique tolérant la virgule décimale (valeurs non convertibles → NaN)."""
+    num = pd.to_numeric(s, errors="coerce")
+    if num.notna().sum() < s.notna().sum():
+        dotted = s.map(lambda v: v.replace(",", ".") if isinstance(v, str) and _DEC_COMMA_RE.match(v) else v)
+        num = pd.to_numeric(dotted, errors="coerce")
+    return num
+
+
 # Valeur « de donnée » plutôt que d'en-tête : nombre, date, ou code type FR6415263801 / 64 120 051
 _DATA_RE = re.compile(r"^([A-Z]{2}\s?)?\d[\d\s.,/:-]{3,}$")
 HEADER_SCAN_ROWS = 15
 
 
+_NUM_RE = re.compile(r"^-?\d+([.,]\d+)?$")
+
+
 def _is_data(v) -> bool:
     if isinstance(v, (int, float, pd.Timestamp)) and not isinstance(v, bool):
         return True
-    return isinstance(v, str) and bool(_DATA_RE.match(v.strip()))
+    # Nombre écrit en texte, même court (« 0 », « 13 », « 448,771 ») : fichiers texte lus sans typage
+    return isinstance(v, str) and bool(_DATA_RE.match(v.strip()) or _NUM_RE.match(v.strip()))
 
 
 def detect_header(raw: pd.DataFrame, known_headers: list[str] | None = None) -> tuple[int | None, int]:
@@ -175,8 +213,10 @@ def read_table(content: bytes, kind: str, compact_text: bool = False,
     for col in df.columns:
         s = df[col]
         # Texte entièrement numérique → nombre, sauf codes à zéro initial (ex. EDE « 01234567 »)
-        if pt.is_object_dtype(s) and not s.map(lambda v: isinstance(v, str) and bool(re.match(r"^0\d", v))).any():
-            num = pd.to_numeric(s, errors="coerce")
+        # (pandas ≥ 3 type les textes en « str » et non plus en « object »)
+        is_text = pt.is_object_dtype(s) or pt.is_string_dtype(s)
+        if is_text and not s.map(lambda v: isinstance(v, str) and bool(re.match(r"^0\d", v))).any():
+            num = _to_number(s)
             if num.notna().sum() == s.notna().sum() and s.notna().any():
                 s = num
         if pt.is_float_dtype(s):

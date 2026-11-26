@@ -242,7 +242,7 @@ def preview_field():
     """Recalcule l'aperçu d'un champ avec un autre mode de lecture (colonnes du fichier ou modèle)."""
     body = request.json or {}
     example, ds_token = body.get("example") or {}, body.get("ds_token")
-    if not ds_token or not example.get("url") or example.get("kind") not in ("xlsx", "xls", "ods", "csv"):
+    if not ds_token or not example.get("url") or example.get("kind") not in ("xlsx", "xls", "ods", "csv", "txt"):
         return jsonify({"error": "Paramètres manquants"}), 400
     preset = body.get("preset") if body.get("preset") in PRESETS else None
     try:

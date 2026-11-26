@@ -8,13 +8,16 @@ load_dotenv()
 DS_API_URL = os.getenv("DS_API_URL", "https://demarche.numerique.gouv.fr/api/v2/graphql")
 TIMEOUT = 60
 # Formats tableur reconnus : par extension, ou à défaut par type MIME
-SPREADSHEET_EXT = {"xlsx": "xlsx", "xlsm": "xlsx", "xls": "xls", "ods": "ods", "csv": "csv"}
+# .txt / .tsv : texte tabulé sans mise en forme (ex. fichiers d'import SLS)
+SPREADSHEET_EXT = {"xlsx": "xlsx", "xlsm": "xlsx", "xls": "xls", "ods": "ods", "csv": "csv", "txt": "txt", "tsv": "txt"}
 SPREADSHEET_MIME = {
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
     "application/vnd.ms-excel.sheet.macroenabled.12": "xlsx",
     "application/vnd.ms-excel": "xls",
     "application/vnd.oasis.opendocument.spreadsheet": "ods",
     "text/csv": "csv",
+    "text/tab-separated-values": "txt",
+    "text/plain": "txt",
 }
 
 DOSSIER_STATE_LABELS = {
@@ -118,7 +121,7 @@ def _gql(token: str, query: str, variables: dict) -> dict:
 
 
 def file_kind(f: dict) -> str | None:
-    """Type de tableur d'un fichier DS (xlsx, xls, ods, csv), ou None."""
+    """Type de tableur d'un fichier DS (xlsx, xls, ods, csv, txt), ou None."""
     name = (f.get("filename") or "").strip().lower()
     ext = name.rsplit(".", 1)[-1] if "." in name else ""
     if ext in SPREADSHEET_EXT:
