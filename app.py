@@ -55,8 +55,9 @@ JOBS_LOCK = threading.Lock()
 JOB_TTL = 300  # secondes
 DUPLICATE_MODES = ("skip", "update", "append")
 PREFETCH = 16           # dossiers dont les PJ sont téléchargées en avance
-# Téléchargements simultanés (DOWNLOAD_WORKERS=1 pour revenir au téléchargement un par un)
-DOWNLOAD_WORKERS = max(1, int(os.getenv("DOWNLOAD_WORKERS", "4")))
+# Téléchargements simultanés. 2 par défaut : au-delà, des réseaux d'administration coupent les connexions
+# TLS simultanées vers le serveur de fichiers DN (constaté : 2 OK, 4 tous en SSLError). 1 = un par un.
+DOWNLOAD_WORKERS = max(1, int(os.getenv("DOWNLOAD_WORKERS", "2")))
 FLUSH_SECONDS = 3       # écriture Grist groupée au plus tard toutes les N secondes
 
 
@@ -361,8 +362,9 @@ def import_stream():
                             except ConnectionError:
                                 if not serial["on"]:
                                     serial["on"] = True
-                                    yield sse({"type": "info", "msg": "Le serveur de fichiers DN refuse les "
-                                               "téléchargements simultanés : passage au téléchargement un par un"})
+                                    yield sse({"type": "info", "msg": "Connexions simultanées coupées vers le "
+                                               "serveur de fichiers DN (réseau ou serveur) : passage au téléchargement "
+                                               "un par un. Réduisez DOWNLOAD_WORKERS si ce message revient."})
                         if content is None:
                             content = download_file(f["url"], ds_token)
                         contents.append(content)

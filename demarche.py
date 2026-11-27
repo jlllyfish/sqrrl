@@ -340,8 +340,7 @@ DOWNLOAD_ATTEMPTS = 3
 
 def download_file(url: str, token: str, attempts: int = DOWNLOAD_ATTEMPTS) -> bytes:
     """
-    Télécharge une PJ. Chaque essai ouvre une connexion neuve : le serveur de fichiers DN coupe
-    les connexions réutilisées (SSL « UNEXPECTED_EOF »). Coupure ou délai dépassé : jusqu'à
+    Télécharge une PJ (connexion neuve à chaque essai). Coupure ou délai dépassé : jusqu'à
     `attempts` essais, espacés de 1, 2… s.
     """
     # Les URLs de fichiers DN sont pré-signées : ne pas y envoyer le token
