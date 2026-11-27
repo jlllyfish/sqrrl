@@ -16,6 +16,18 @@ BATCH_SIZE = 500
 TIMEOUT = 60
 
 
+def _session() -> requests.Session:
+    """Session HTTP partagée : connexions réutilisées (pas de négociation TLS à chaque appel)."""
+    s = requests.Session()
+    adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=16)
+    s.mount("https://", adapter)
+    s.mount("http://", adapter)
+    return s
+
+
+_http = _session()
+
+
 def _headers(api_key: str) -> dict:
     return {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
 
@@ -33,7 +45,7 @@ def _chunks(items: list, size: int = BATCH_SIZE):
 
 def get_doc(doc_id: str, api_key: str) -> dict:
     """Nom du document et liste de ses tables (vérifie au passage token et ID)."""
-    r = requests.get(f"{GRIST_BASE_URL}/api/docs/{doc_id}", headers=_headers(api_key), timeout=TIMEOUT)
+    r = _http.get(f"{GRIST_BASE_URL}/api/docs/{doc_id}", headers=_headers(api_key), timeout=TIMEOUT)
     if r.status_code in (401, 403):
         raise PermissionError("Token Grist refusé ou sans accès à ce document")
     if r.status_code == 404:
@@ -45,7 +57,7 @@ def get_doc(doc_id: str, api_key: str) -> dict:
 # ── Tables ────────────────────────────────────────────────────────────────────
 
 def list_tables(doc_id: str, api_key: str) -> list[str]:
-    r = requests.get(_url(doc_id, "tables"), headers=_headers(api_key), timeout=TIMEOUT)
+    r = _http.get(_url(doc_id, "tables"), headers=_headers(api_key), timeout=TIMEOUT)
     r.raise_for_status()
     return [t["id"] for t in r.json().get("tables", [])]
 
@@ -61,7 +73,7 @@ def find_table(table_name: str, existing: list[str]) -> str | None:
 def create_table(doc_id: str, table_name: str, columns: list[dict], api_key: str) -> str:
     """Crée une table et retourne son ID réel (Grist peut le modifier)."""
     payload = {"tables": [{"id": table_name, "columns": columns}]}
-    r = requests.post(_url(doc_id, "tables"), json=payload, headers=_headers(api_key), timeout=TIMEOUT)
+    r = _http.post(_url(doc_id, "tables"), json=payload, headers=_headers(api_key), timeout=TIMEOUT)
     r.raise_for_status()
     return r.json()["tables"][0]["id"]
 
@@ -69,7 +81,7 @@ def create_table(doc_id: str, table_name: str, columns: list[dict], api_key: str
 # ── Colonnes ──────────────────────────────────────────────────────────────────
 
 def list_columns(doc_id: str, table_id: str, api_key: str) -> list[dict]:
-    r = requests.get(_url(doc_id, "tables", table_id, "columns"), headers=_headers(api_key), timeout=TIMEOUT)
+    r = _http.get(_url(doc_id, "tables", table_id, "columns"), headers=_headers(api_key), timeout=TIMEOUT)
     r.raise_for_status()
     return r.json().get("columns", [])
 
@@ -93,7 +105,7 @@ def ensure_columns(doc_id: str, table_id: str, columns: list[dict], api_key: str
             missing.append(col)
 
     if missing:
-        r = requests.post(
+        r = _http.post(
             _url(doc_id, "tables", table_id, "columns"),
             json={"columns": missing}, headers=_headers(api_key), timeout=TIMEOUT,
         )
@@ -116,11 +128,11 @@ def convert_columns_to_text(doc_id: str, table_id: str, col_ids: list[str], api_
     Passe des colonnes numériques en Texte et réécrit leurs valeurs en texte propre (13 → « 13 »),
     pour qu'elles acceptent ensuite des codes comme « 2A », « 1bis » ou « 01 » sans les altérer.
     """
-    r = requests.get(_url(doc_id, "tables", table_id, "records"), headers=_headers(api_key), timeout=TIMEOUT)
+    r = _http.get(_url(doc_id, "tables", table_id, "records"), headers=_headers(api_key), timeout=TIMEOUT)
     r.raise_for_status()
     records = r.json().get("records", [])
 
-    r = requests.patch(_url(doc_id, "tables", table_id, "columns"), headers=_headers(api_key), timeout=TIMEOUT,
+    r = _http.patch(_url(doc_id, "tables", table_id, "columns"), headers=_headers(api_key), timeout=TIMEOUT,
                        json={"columns": [{"id": c, "fields": {"type": "Text"}} for c in col_ids]})
     r.raise_for_status()
 
@@ -131,7 +143,7 @@ def convert_columns_to_text(doc_id: str, table_id: str, col_ids: list[str], api_
         if fields:
             updates.append({"id": rec["id"], "fields": fields})
     for chunk in _chunks(updates):
-        r = requests.patch(_url(doc_id, "tables", table_id, "records"), json={"records": chunk},
+        r = _http.patch(_url(doc_id, "tables", table_id, "records"), json={"records": chunk},
                            headers=_headers(api_key), timeout=TIMEOUT)
         if not r.ok:
             raise RuntimeError(f"Grist {r.status_code} : {r.text[:300]}")
@@ -139,20 +151,39 @@ def convert_columns_to_text(doc_id: str, table_id: str, col_ids: list[str], api_
 
 # ── Lignes ────────────────────────────────────────────────────────────────────
 
-def check_existing_dossier(doc_id: str, table_id: str, dossier_number: int, api_key: str) -> list[int]:
-    """Retourne les row IDs déjà présents pour ce numéro de dossier."""
-    params = {"filter": json.dumps({"dossier_number": [dossier_number]})}
-    r = requests.get(_url(doc_id, "tables", table_id, "records"), headers=_headers(api_key),
-                     params=params, timeout=TIMEOUT)
+def existing_dossiers(doc_id: str, table_id: str, api_key: str) -> dict[int, list[int]]:
+    """
+    {n° de dossier: [row IDs]} pour toute la table, en une requête : évite une vérification
+    de doublon par dossier pendant l'import. Utilise l'endpoint SQL (seulement 2 colonnes lues),
+    à défaut la liste complète des lignes.
+    """
+    out: dict[int, list[int]] = {}
+
+    def add(row_id, num):
+        try:
+            out.setdefault(int(num), []).append(row_id)
+        except (TypeError, ValueError):
+            pass  # cellule vide ou en erreur
+
+    r = _http.get(_url(doc_id, "sql"), headers=_headers(api_key), timeout=TIMEOUT,
+                  params={"q": f'SELECT id, dossier_number FROM "{table_id}"'})
+    if r.ok:
+        for rec in r.json().get("records", []):
+            f = rec.get("fields") or {}
+            add(f.get("id"), f.get("dossier_number"))
+        return out
+    r = _http.get(_url(doc_id, "tables", table_id, "records"), headers=_headers(api_key), timeout=TIMEOUT)
     if r.status_code == 404:
-        return []
+        return out
     r.raise_for_status()
-    return [rec["id"] for rec in r.json().get("records", [])]
+    for rec in r.json().get("records", []):
+        add(rec["id"], (rec.get("fields") or {}).get("dossier_number"))
+    return out
 
 
 def delete_rows(doc_id: str, table_id: str, row_ids: list[int], api_key: str) -> None:
     for chunk in _chunks(row_ids):
-        r = requests.post(_url(doc_id, "tables", table_id, "data", "delete"), json=chunk,
+        r = _http.post(_url(doc_id, "tables", table_id, "data", "delete"), json=chunk,
                           headers=_headers(api_key), timeout=TIMEOUT)
         r.raise_for_status()
 
@@ -161,7 +192,7 @@ def add_rows(doc_id: str, table_id: str, records: list[dict], api_key: str) -> N
     """Insère des lignes par lots."""
     for chunk in _chunks(records):
         payload = {"records": [{"fields": row} for row in chunk]}
-        r = requests.post(_url(doc_id, "tables", table_id, "records"), json=payload,
+        r = _http.post(_url(doc_id, "tables", table_id, "records"), json=payload,
                           headers=_headers(api_key), timeout=TIMEOUT)
         if not r.ok:
             raise RuntimeError(f"Grist {r.status_code} : {r.text[:300]}")

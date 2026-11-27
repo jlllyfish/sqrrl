@@ -7,6 +7,12 @@ load_dotenv()
 
 DS_API_URL = os.getenv("DS_API_URL", "https://demarche.numerique.gouv.fr/api/v2/graphql")
 TIMEOUT = 60
+
+# Session partagée (connexions réutilisées) ; pool dimensionné pour les téléchargements parallèles
+_http = requests.Session()
+_adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=16)
+_http.mount("https://", _adapter)
+_http.mount("http://", _adapter)
 # Formats tableur reconnus : par extension, ou à défaut par type MIME
 # .txt / .tsv : texte tabulé sans mise en forme (ex. fichiers d'import SLS)
 SPREADSHEET_EXT = {"xlsx": "xlsx", "xlsm": "xlsx", "xls": "xls", "ods": "ods", "csv": "csv", "txt": "txt", "tsv": "txt"}
@@ -134,7 +140,7 @@ def _gql(token: str, query: str, variables: dict) -> dict:
     par ex. un fichier en cours d'analyse antivirus) n'empêchent pas d'exploiter le reste.
     """
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-    resp = requests.post(DS_API_URL, json={"query": query, "variables": variables},
+    resp = _http.post(DS_API_URL, json={"query": query, "variables": variables},
                          headers=headers, timeout=TIMEOUT)
     if resp.status_code == 403:
         raise ValueError(_forbidden_message(resp))
@@ -331,8 +337,8 @@ def iter_dossiers(demarche_number, token, states=None, groupe_numbers=None):
 def download_file(url: str, token: str) -> bytes:
     # Les URLs de fichiers DS sont pré-signées : ne pas y envoyer le token
     if "temp_url_sig" in url or "static.demarches" in url:
-        response = requests.get(url, timeout=TIMEOUT)
+        response = _http.get(url, timeout=TIMEOUT)
     else:
-        response = requests.get(url, headers={"Authorization": f"Bearer {token}"}, timeout=TIMEOUT)
+        response = _http.get(url, headers={"Authorization": f"Bearer {token}"}, timeout=TIMEOUT)
     response.raise_for_status()
     return response.content

@@ -1,5 +1,7 @@
 import json
 import os
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import secrets
 import threading
 import time
@@ -26,14 +28,15 @@ from demarche import (
 from grist import (
     add_rows,
     build_columns,
+    BATCH_SIZE,
     NUMERIC_TYPES,
-    check_existing_dossier,
     column_types,
     convert_columns_to_text,
     create_table,
     delete_rows,
     df_to_records,
     ensure_columns,
+    existing_dossiers,
     find_table,
     get_doc,
     infer_grist_type,
@@ -51,6 +54,9 @@ JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
 JOB_TTL = 300  # secondes
 DUPLICATE_MODES = ("skip", "update", "append")
+PREFETCH = 16           # dossiers dont les PJ sont téléchargées en avance
+DOWNLOAD_WORKERS = 6    # téléchargements simultanés
+FLUSH_SECONDS = 3       # écriture Grist groupée au plus tard toutes les N secondes
 
 
 def sse(data: dict) -> str:
@@ -263,8 +269,141 @@ def import_stream():
         registries = {lab: ColumnRegistry() for lab in labels}
         known_cols = {lab: set() for lab in labels}     # colonnes réelles de la table Grist
         col_types = {lab: {} for lab in labels}         # id réel → type Grist
+        existing = {lab: {} for lab in labels}          # n° de dossier → row IDs déjà dans Grist
         stats = {lab: {"imported": 0, "skipped": 0, "errors": 0} for lab in labels}
+        # Écritures en attente par table : [{"step", "num", "records", "old_ids"}]
+        buffers = {lab: [] for lab in labels}
+        last_flush = {lab: time.monotonic() for lab in labels}
+        pool = ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS)
+        window = deque()   # dossiers lus en avance, PJ en cours de téléchargement
         step = 0
+
+        def ev(type_, lab, step_, num, **kw):
+            return sse({"type": type_, "step": step_, "dossier": num, "label": lab, "table": tables[lab], **kw})
+
+        def write(lab, entries):
+            """Une insertion pour plusieurs dossiers, puis suppression des anciennes lignes (mode Remplacer)."""
+            keys = set().union(*(r.keys() for e in entries for r in e["records"]))
+            rows = [{k: r.get(k) for k in keys} for e in entries for r in e["records"]]
+            add_rows(doc_id, tables[lab], rows, grist_token)
+            old_ids = [i for e in entries for i in e["old_ids"]]
+            if old_ids:
+                delete_rows(doc_id, tables[lab], old_ids, grist_token)
+
+        def flush(lab):
+            """
+            Écrit les dossiers en attente de la table. Le lot tient en une requête (≤ BATCH_SIZE lignes) :
+            en cas d'échec rien n'est écrit, et chaque dossier est retenté seul pour isoler le fautif.
+            """
+            buf, buffers[lab] = buffers[lab], []
+            last_flush[lab] = time.monotonic()
+            if not buf:
+                return
+            try:
+                write(lab, buf)
+                done = [(e, None) for e in buf]
+            except (requests.RequestException, RuntimeError, ValueError, TypeError) as e:
+                if len(buf) == 1:
+                    done = [(buf[0], e)]
+                else:
+                    done = []
+                    for entry in buf:
+                        try:
+                            write(lab, [entry])
+                            done.append((entry, None))
+                        except (requests.RequestException, RuntimeError, ValueError, TypeError) as e2:
+                            done.append((entry, e2))
+            for entry, err in done:
+                if err is None:
+                    stats[lab]["imported"] += 1
+                    yield ev("imported", lab, entry["step"], entry["num"],
+                             rows=len(entry["records"]), replaced=bool(entry["old_ids"]))
+                else:
+                    stats[lab]["errors"] += 1
+                    yield ev("error", lab, entry["step"], entry["num"], msg=str(err))
+
+        def enqueue(step_, num, fields):
+            """Décide quoi importer pour ce dossier et lance le téléchargement de ses PJ."""
+            jobs = {}
+            for lab in labels:
+                files = fields.get(lab, [])
+                if not files:
+                    jobs[lab] = ("skip", "no_files")
+                elif on_duplicate == "skip" and num in existing[lab]:
+                    jobs[lab] = ("skip", "duplicate")   # rien à télécharger
+                else:
+                    jobs[lab] = ("files", [(f, pool.submit(download_file, f["url"], ds_token)) for f in files])
+            window.append((step_, num, jobs))
+
+        def process(step_, num, jobs):
+            """Lit les PJ téléchargées d'un dossier et met ses lignes en attente d'écriture."""
+            yield sse({"type": "progress", "step": step_, "dossier": num})
+            for lab in labels:
+                what, data = jobs[lab]
+                if what == "skip":
+                    stats[lab]["skipped"] += 1
+                    yield ev("skip", lab, step_, num, reason=data)
+                    continue
+
+                # Lecture des fichiers (téléchargés en parallèle)
+                try:
+                    reg = registries[lab]
+                    dfs = [file_to_df(f, ds_token, num, reg, job["options"], content=fut.result())
+                           for f, fut in data]
+                    merged = pd.concat(dfs, ignore_index=True) if len(dfs) > 1 else dfs[0]
+                    if merged.empty:
+                        stats[lab]["skipped"] += 1
+                        yield ev("skip", lab, step_, num, reason="no_rows")
+                        continue
+                except Exception as e:  # noqa: BLE001 — fichier usager : toute erreur de lecture est isolée au dossier
+                    stats[lab]["errors"] += 1
+                    yield ev("error", lab, step_, num, msg=f"Lecture fichier : {e}")
+                    continue
+
+                # Table et colonnes : toute modification de structure écrit d'abord les lignes en attente
+                try:
+                    columns = build_columns(merged, reg.labels)
+                    if not exists[lab]:
+                        yield from flush(lab)
+                        tables[lab] = create_table(doc_id, tables[lab], columns, grist_token)
+                        exists[lab] = True
+                    if set(merged.columns) - colmap[lab].keys():
+                        yield from flush(lab)
+                        colmap[lab].update(ensure_columns(doc_id, tables[lab], columns, grist_token))
+                        known_cols[lab].update(colmap[lab].values())
+                        col_types[lab] = column_types(list_columns(doc_id, tables[lab], grist_token))
+                    # Texte (« 2A », « 01 ») attendu dans une colonne créée numérique : passage en Texte
+                    to_text = [colmap[lab].get(c["id"], c["id"]) for c in columns
+                               if c["fields"]["type"] == "Text"
+                               and col_types[lab].get(colmap[lab].get(c["id"], c["id"])) in NUMERIC_TYPES]
+                    if to_text:
+                        yield from flush(lab)
+                        convert_columns_to_text(doc_id, tables[lab], to_text, grist_token)
+                        col_types[lab].update(dict.fromkeys(to_text, "Text"))
+                        print(f"[Grist] {tables[lab]} : colonnes passées en Texte : {', '.join(to_text)}")
+                except (requests.RequestException, KeyError, IndexError, ValueError, TypeError, RuntimeError) as e:
+                    traceback.print_exc()
+                    stats[lab]["errors"] += 1
+                    yield ev("error", lab, step_, num, msg=f"Table / colonnes : {e}")
+                    continue
+
+                try:
+                    records = df_to_records(merged, colmap[lab], all_cols=known_cols[lab],
+                                            target_types=col_types[lab])
+                except (ValueError, TypeError) as e:
+                    stats[lab]["errors"] += 1
+                    yield ev("error", lab, step_, num, msg=str(e))
+                    continue
+                old_ids = existing[lab].get(num, []) if on_duplicate == "update" else []
+
+                # Mise en attente : le lot est écrit dès qu'il atteindrait BATCH_SIZE lignes
+                pending = sum(len(e["records"]) for e in buffers[lab])
+                if pending and pending + len(records) > BATCH_SIZE:
+                    yield from flush(lab)
+                buffers[lab].append({"step": step_, "num": num, "records": records, "old_ids": old_ids})
+                if (sum(len(e["records"]) for e in buffers[lab]) >= BATCH_SIZE
+                        or time.monotonic() - last_flush[lab] >= FLUSH_SECONDS):
+                    yield from flush(lab)
 
         try:
             existing_tables = list_tables(doc_id, grist_token)
@@ -277,6 +416,9 @@ def import_stream():
                     registries[lab].seed(grist_cols)
                     known_cols[lab] = {c["id"] for c in grist_cols}
                     col_types[lab] = column_types(grist_cols)
+                    # Doublons : tous les n° de dossier déjà importés, en une requête
+                    if on_duplicate != "append":
+                        existing[lab] = existing_dossiers(doc_id, real, grist_token)
             for lab in labels:
                 registries[lab].seed_headers(job["templates"].get(lab, []))
 
@@ -285,97 +427,39 @@ def import_stream():
                 if kind == "meta":
                     yield sse({"type": "meta", "title": payload["title"],
                                "tables": [{"label": lb, "table": tables[lb]} for lb in labels]})
-                    continue
-                if kind == "count":
+                elif kind == "count":
                     yield sse({"type": "count", "total": payload["total"]})
-                    continue
-                if kind == "done":
+                elif kind == "dossier":
+                    step += 1
+                    enqueue(step, payload["number"], payload["fields"])
+                    if len(window) >= PREFETCH:
+                        yield from process(*window.popleft())
+                elif kind == "done":
+                    while window:
+                        yield from process(*window.popleft())
+                    for lab in labels:
+                        yield from flush(lab)
                     yield sse({"type": "done", "total": payload["total"], "stats": stats})
                     return
 
-                step += 1
-                num, fields = payload["number"], payload["fields"]
-                yield sse({"type": "progress", "step": step, "dossier": num})
-
-                for lab in labels:
-                    def ev(type_, *, _step=step, _num=num, _lab=lab, **kw):
-                        return sse({"type": type_, "step": _step, "dossier": _num,
-                                    "label": _lab, "table": tables[_lab], **kw})
-
-                    files = fields.get(lab, [])
-                    if not files:
-                        stats[lab]["skipped"] += 1
-                        yield ev("skip", reason="no_files")
-                        continue
-
-                    # Doublons
-                    existing_ids = []
-                    if exists[lab] and on_duplicate != "append":
-                        try:
-                            existing_ids = check_existing_dossier(doc_id, tables[lab], num, grist_token)
-                        except requests.RequestException as e:
-                            stats[lab]["errors"] += 1
-                            yield ev("error", msg=f"Vérification doublon : {e}")
-                            continue
-                    if existing_ids and on_duplicate == "skip":
-                        stats[lab]["skipped"] += 1
-                        yield ev("skip", reason="duplicate")
-                        continue
-
-                    # Téléchargement + concaténation
-                    try:
-                        reg = registries[lab]
-                        dfs = [file_to_df(f, ds_token, num, reg, job["options"]) for f in files]
-                        merged = pd.concat(dfs, ignore_index=True) if len(dfs) > 1 else dfs[0]
-                        if merged.empty:
-                            stats[lab]["skipped"] += 1
-                            yield ev("skip", reason="no_rows")
-                            continue
-                        col_labels = reg.labels
-                    except Exception as e:  # noqa: BLE001 — fichier usager : toute erreur de lecture est isolée au dossier
-                        stats[lab]["errors"] += 1
-                        yield ev("error", msg=f"Lecture fichier : {e}")
-                        continue
-
-                    # Table et colonnes (création ou ajout des colonnes manquantes)
-                    try:
-                        columns = build_columns(merged, col_labels)
-                        if not exists[lab]:
-                            tables[lab] = create_table(doc_id, tables[lab], columns, grist_token)
-                            exists[lab] = True
-                        if set(merged.columns) - colmap[lab].keys():
-                            colmap[lab].update(ensure_columns(doc_id, tables[lab], columns, grist_token))
-                            known_cols[lab].update(colmap[lab].values())
-                            col_types[lab] = column_types(list_columns(doc_id, tables[lab], grist_token))
-                        # Texte (« 2A », « 01 ») attendu dans une colonne créée numérique : passage en Texte
-                        to_text = [colmap[lab].get(c["id"], c["id"]) for c in columns
-                                   if c["fields"]["type"] == "Text"
-                                   and col_types[lab].get(colmap[lab].get(c["id"], c["id"])) in NUMERIC_TYPES]
-                        if to_text:
-                            convert_columns_to_text(doc_id, tables[lab], to_text, grist_token)
-                            col_types[lab].update(dict.fromkeys(to_text, "Text"))
-                            print(f"[Grist] {tables[lab]} : colonnes passées en Texte : {', '.join(to_text)}")
-                    except (requests.RequestException, KeyError, IndexError, ValueError, TypeError, RuntimeError) as e:
-                        traceback.print_exc()
-                        stats[lab]["errors"] += 1
-                        yield ev("error", msg=f"Table / colonnes : {e}")
-                        continue
-
-                    # Insertion, puis suppression des anciennes lignes en mode « Remplacer »
-                    try:
-                        records = df_to_records(merged, colmap[lab], all_cols=known_cols[lab], target_types=col_types[lab])
-                        add_rows(doc_id, tables[lab], records, grist_token)
-                        if existing_ids and on_duplicate == "update":
-                            delete_rows(doc_id, tables[lab], existing_ids, grist_token)
-                        stats[lab]["imported"] += 1
-                        yield ev("imported", rows=len(records), replaced=bool(existing_ids))
-                    except (requests.RequestException, RuntimeError, ValueError, TypeError) as e:
-                        stats[lab]["errors"] += 1
-                        yield ev("error", msg=str(e))
-
         except Exception as e:  # noqa: BLE001 — dernier filet : le flux SSE doit signaler l'échec au navigateur
             traceback.print_exc()
+            # Les dossiers déjà lus et en attente sont écrits avant de signaler l'échec
+            for lab in labels:
+                try:
+                    yield from flush(lab)
+                except Exception:  # noqa: BLE001
+                    traceback.print_exc()
             yield sse({"type": "fatal", "msg": str(e)})
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+            # Navigateur déconnecté en cours d'import : les lignes déjà lues sont tout de même écrites
+            for lab in labels:
+                if buffers[lab]:
+                    try:
+                        write(lab, buffers[lab])
+                    except Exception:  # noqa: BLE001
+                        traceback.print_exc()
 
     return Response(stream_with_context(generate()), mimetype="text/event-stream",
                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
