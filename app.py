@@ -26,7 +26,10 @@ from demarche import (
 from grist import (
     add_rows,
     build_columns,
+    NUMERIC_TYPES,
     check_existing_dossier,
+    column_types,
+    convert_columns_to_text,
     create_table,
     delete_rows,
     df_to_records,
@@ -305,6 +308,7 @@ def import_stream():
         colmap = {lab: {} for lab in labels}         # label → {id voulu: id réel}
         registries = {lab: ColumnRegistry() for lab in labels}
         known_cols = {lab: set() for lab in labels}     # colonnes réelles de la table Grist
+        col_types = {lab: {} for lab in labels}         # id réel → type Grist
         stats = {lab: {"imported": 0, "skipped": 0, "errors": 0} for lab in labels}
         step = 0
 
@@ -318,6 +322,7 @@ def import_stream():
                     grist_cols = list_columns(doc_id, real, grist_token)
                     registries[lab].seed(grist_cols)
                     known_cols[lab] = {c["id"] for c in grist_cols}
+                    col_types[lab] = column_types(grist_cols)
             for lab in labels:
                 registries[lab].seed_headers(job["templates"].get(lab, []))
 
@@ -388,7 +393,16 @@ def import_stream():
                         if set(merged.columns) - colmap[lab].keys():
                             colmap[lab].update(ensure_columns(doc_id, tables[lab], columns, grist_token))
                             known_cols[lab].update(colmap[lab].values())
-                    except (requests.RequestException, KeyError, IndexError, ValueError, TypeError) as e:
+                            col_types[lab] = column_types(list_columns(doc_id, tables[lab], grist_token))
+                        # Texte (« 2A », « 01 ») attendu dans une colonne créée numérique : passage en Texte
+                        to_text = [colmap[lab].get(c["id"], c["id"]) for c in columns
+                                   if c["fields"]["type"] == "Text"
+                                   and col_types[lab].get(colmap[lab].get(c["id"], c["id"])) in NUMERIC_TYPES]
+                        if to_text:
+                            convert_columns_to_text(doc_id, tables[lab], to_text, grist_token)
+                            col_types[lab].update(dict.fromkeys(to_text, "Text"))
+                            print(f"[Grist] {tables[lab]} : colonnes passées en Texte : {', '.join(to_text)}")
+                    except (requests.RequestException, KeyError, IndexError, ValueError, TypeError, RuntimeError) as e:
                         traceback.print_exc()
                         stats[lab]["errors"] += 1
                         yield ev("error", msg=f"Table / colonnes : {e}")
@@ -396,7 +410,7 @@ def import_stream():
 
                     # Insertion, puis suppression des anciennes lignes en mode « Remplacer »
                     try:
-                        records = df_to_records(merged, colmap[lab], all_cols=known_cols[lab])
+                        records = df_to_records(merged, colmap[lab], all_cols=known_cols[lab], target_types=col_types[lab])
                         add_rows(doc_id, tables[lab], records, grist_token)
                         if existing_ids and on_duplicate == "update":
                             delete_rows(doc_id, tables[lab], existing_ids, grist_token)

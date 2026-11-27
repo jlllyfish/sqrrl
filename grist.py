@@ -103,6 +103,40 @@ def ensure_columns(doc_id: str, table_id: str, columns: list[dict], api_key: str
     return mapping
 
 
+NUMERIC_TYPES = ("Int", "Numeric")
+
+
+def column_types(columns: list[dict]) -> dict[str, str]:
+    """{id de colonne: type Grist} depuis le résultat de list_columns."""
+    return {c["id"]: (c.get("fields") or {}).get("type", "Any") for c in columns}
+
+
+def convert_columns_to_text(doc_id: str, table_id: str, col_ids: list[str], api_key: str) -> None:
+    """
+    Passe des colonnes numériques en Texte et réécrit leurs valeurs en texte propre (13 → « 13 »),
+    pour qu'elles acceptent ensuite des codes comme « 2A », « 1bis » ou « 01 » sans les altérer.
+    """
+    r = requests.get(_url(doc_id, "tables", table_id, "records"), headers=_headers(api_key), timeout=TIMEOUT)
+    r.raise_for_status()
+    records = r.json().get("records", [])
+
+    r = requests.patch(_url(doc_id, "tables", table_id, "columns"), headers=_headers(api_key), timeout=TIMEOUT,
+                       json={"columns": [{"id": c, "fields": {"type": "Text"}} for c in col_ids]})
+    r.raise_for_status()
+
+    updates = []
+    for rec in records:
+        fields = {c: to_cell(rec["fields"].get(c), "Text") for c in col_ids
+                  if rec["fields"].get(c) is not None}
+        if fields:
+            updates.append({"id": rec["id"], "fields": fields})
+    for chunk in _chunks(updates):
+        r = requests.patch(_url(doc_id, "tables", table_id, "records"), json={"records": chunk},
+                           headers=_headers(api_key), timeout=TIMEOUT)
+        if not r.ok:
+            raise RuntimeError(f"Grist {r.status_code} : {r.text[:300]}")
+
+
 # ── Lignes ────────────────────────────────────────────────────────────────────
 
 def check_existing_dossier(doc_id: str, table_id: str, dossier_number: int, api_key: str) -> list[int]:
@@ -194,13 +228,15 @@ def build_columns(df: pd.DataFrame, labels: dict[str, str]) -> list[dict]:
 
 
 def df_to_records(df: pd.DataFrame, colmap: dict[str, str] | None = None,
-                  all_cols=()) -> list[dict]:
+                  all_cols=(), target_types: dict[str, str] | None = None) -> list[dict]:
     """
     Lignes prêtes pour Grist. Les colonnes de la table absentes du fichier (`all_cols`) sont
     envoyées vides : sans cela, Grist y met la valeur par défaut (0 pour une colonne numérique).
+    `target_types` : types des colonnes Grist ; une colonne Texte reçoit du texte (13 → « 13 »).
     """
-    types = {c: infer_grist_type(df[c]) for c in df.columns}
     keys = [(colmap or {}).get(c, c) for c in df.columns]
+    types = {c: "Text" if (target_types or {}).get(k) == "Text" else infer_grist_type(df[c])
+             for c, k in zip(df.columns, keys, strict=True)}
     empty = {c: None for c in all_cols if c not in keys and c not in ("id", "manualSort")}
     return [
         {**empty, **{k: to_cell(v, types[c]) for k, c, v in zip(keys, df.columns, row, strict=True)}}
