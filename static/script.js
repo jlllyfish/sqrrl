@@ -714,6 +714,9 @@ $("btn-import").addEventListener("click", async () => {
       bump(msg, "errors");
       addLog(`✗ Dossier #${msg.dossier} · ${msg.table} : ${msg.msg}`, "sqrrl-log-err");
     }
+    if (msg.type === "info") {
+      addLog(`ℹ ${msg.msg}`, "sqrrl-log-skip");
+    }
     if (msg.type === "fatal") {
       finish();
       toast("Erreur fatale : " + msg.msg, "error");

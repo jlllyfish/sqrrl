@@ -277,6 +277,8 @@ def import_stream():
         last_flush = {lab: time.monotonic() for lab in labels}
         pool = ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS)
         window = deque()   # dossiers lus en avance, PJ en cours de téléchargement
+        # Passe à True si le serveur de fichiers refuse les téléchargements simultanés
+        serial = {"on": DOWNLOAD_WORKERS == 1}
         step = 0
 
         def ev(type_, lab, step_, num, **kw):
@@ -333,7 +335,8 @@ def import_stream():
                 elif on_duplicate == "skip" and num in existing[lab]:
                     jobs[lab] = ("skip", "duplicate")   # rien à télécharger
                 else:
-                    jobs[lab] = ("files", [(f, pool.submit(download_file, f["url"], ds_token)) for f in files])
+                    jobs[lab] = ("files", [(f, None if serial["on"] else pool.submit(download_file, f["url"], ds_token, 1))
+                                           for f in files])
             window.append((step_, num, jobs))
 
         def process(step_, num, jobs):
@@ -346,11 +349,25 @@ def import_stream():
                     yield ev("skip", lab, step_, num, reason=data)
                     continue
 
-                # Lecture des fichiers (téléchargés en parallèle)
+                # Lecture des fichiers (téléchargés en parallèle ; à défaut, un par un ici)
                 try:
                     reg = registries[lab]
-                    dfs = [file_to_df(f, ds_token, num, reg, job["options"], content=fut.result())
-                           for f, fut in data]
+                    contents = []
+                    for f, fut in data:
+                        content = None
+                        if fut is not None:
+                            try:
+                                content = fut.result()
+                            except ConnectionError:
+                                if not serial["on"]:
+                                    serial["on"] = True
+                                    yield sse({"type": "info", "msg": "Le serveur de fichiers DN refuse les "
+                                               "téléchargements simultanés : passage au téléchargement un par un"})
+                        if content is None:
+                            content = download_file(f["url"], ds_token)
+                        contents.append(content)
+                    dfs = [file_to_df(f, ds_token, num, reg, job["options"], content=c)
+                           for (f, _), c in zip(data, contents, strict=True)]
                     merged = pd.concat(dfs, ignore_index=True) if len(dfs) > 1 else dfs[0]
                     if merged.empty:
                         stats[lab]["skipped"] += 1
