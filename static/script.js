@@ -25,6 +25,22 @@ function toast(msg, type = "info") {
   setTimeout(() => hide("toast"), 5000);
 }
 
+// Passe au bloc suivant : l'affiche, y fait défiler la page et place le focus sur son titre
+// (lecteurs d'écran et navigation clavier repartent de là)
+function goTo(sectionId) {
+  const section = $(sectionId);
+  section.classList.remove("fr-hidden");
+  // Dernier bloc affiché : espace ajouté en bas de page pour qu'il puisse remonter en haut de l'écran
+  const spacer = $("scroll-spacer");
+  spacer.style.height = "0px";
+  spacer.style.height = `${Math.max(0, window.innerHeight - section.offsetHeight - 32)}px`;
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  requestAnimationFrame(() => {
+    section.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+    section.querySelector("h2")?.focus({ preventScroll: true });
+  });
+}
+
 function setLoading(btn, loading, label) {
   btn.disabled = loading;
   btn.textContent = loading ? "Chargement…" : label;
@@ -211,9 +227,9 @@ $("btn-analyze").addEventListener("click", async () => {
     renderStateOptions(dsMeta.states);
     renderGroupesOptions(dsMeta.groupes);
     hide("analyze-steps");
-    show("step-filters");
     hide("step-2");
     hide("step-progress");
+    goTo("step-filters");
   } finally {
     setLoading(btn, false, label);
     updateAnalyzeBtn();
@@ -377,7 +393,6 @@ $("btn-confirm-filters").addEventListener("click", async () => {
     }
 
     state.fields = data.fields;
-    state.presets = data.presets || [];
     state.scanned = data.scanned;
     state.selected = new Set(data.fields.filter((f) => f.found).map((f) => f.label));
 
@@ -388,7 +403,7 @@ $("btn-confirm-filters").addEventListener("click", async () => {
     $("demarche-title").textContent = (data.title || `Démarche #${demarche_number}`) + subtitle;
 
     renderFields(data.fields);
-    show("step-2");
+    goTo("step-2");
   } catch (e) {
     steps.fail(e.message);
     toast("Erreur : " + e.message, "error");
@@ -465,14 +480,20 @@ function renderFields(fields) {
   updateImportBtn();
 }
 
+let fieldSeq = 0;
+
 function fieldCard(f, checked) {
+  const id = `field-${++fieldSeq}`;
   const div = document.createElement("div");
-  div.className = `sqrrl-field-card${f.found ? "" : " sqrrl-field-card--muted"}`;
-  const badge = f.found
-    ? `<span class="fr-badge fr-badge--sm" title="Dossiers contenant un tableur pour ce champ, sur les ${state.scanned} plus récents analysés">
-         ${f.seen} / ${state.scanned} dossier${state.scanned > 1 ? "s" : ""}
-       </span>`
-    : `<span class="fr-badge fr-badge--sm fr-badge--warning">aucun tableur trouvé</span>`;
+  div.className = `sqrrl-field-card fr-p-2w fr-mb-2w${f.found ? "" : " sqrrl-field-card--muted"}`;
+  const plural = state.scanned > 1 ? "s" : "";
+  const badges = f.found
+    ? `<li><p class="fr-badge fr-badge--sm fr-badge--success" title="Dossiers contenant un tableur pour ce champ, parmi les ${state.scanned} plus récents analysés">${f.seen} / ${state.scanned} dossier${plural}</p></li>`
+      + Object.entries(f.exts || {})
+        .sort((a, b) => b[1] - a[1])
+        .map(([e, n]) => `<li><p class="fr-badge fr-badge--sm fr-badge--blue-ecume">.${esc(e)} × ${n}</p></li>`)
+        .join("")
+    : `<li><p class="fr-badge fr-badge--sm fr-badge--warning">Aucun tableur trouvé</p></li>`;
   const exts = Object.entries(f.exts || {})
     .sort((a, b) => b[1] - a[1])
     .map(([e, n]) => `${esc(e)} ×${n}`)
@@ -486,77 +507,30 @@ function fieldCard(f, checked) {
       }</p>`;
   div.innerHTML = `
     <div class="sqrrl-field-card-header">
-      <label class="sqrrl-field-label">
-        <input type="checkbox" class="fr-checkbox field-check" ${checked ? "checked" : ""} />
-        <span>${esc(f.label)}</span>
-      </label>
-      <div class="sqrrl-field-meta">
-        ${badge}
-        <span class="fr-text--sm fr-text-mention--grey">→ ${esc(f.table_name)}</span>
+      <div class="fr-checkbox-group sqrrl-field-check">
+        <input type="checkbox" id="${id}" class="field-check" ${checked ? "checked" : ""} />
+        <label class="fr-label" for="${id}">
+          ${esc(f.label)}
+          <span class="fr-hint-text">Table Grist : ${esc(f.table_name)}</span>
+        </label>
       </div>
+      <ul class="fr-badges-group sqrrl-field-badges">${badges}</ul>
     </div>
-    ${f.found ? readModeSelect(f) : ""}
     <div class="sqrrl-preview">${f.found ? previewHtml(f) : diag}</div>
   `;
   const cb = div.querySelector(".field-check");
   cb.dataset.label = f.label; // via dataset : pas d'échappement nécessaire
   cb.addEventListener("change", onFieldCheck);
-  const sel = div.querySelector(".sqrrl-read-mode");
-  if (sel) sel.addEventListener("change", () => changeReadMode(f, sel, div.querySelector(".sqrrl-preview")));
   return div;
-}
-
-// Choix du mode de lecture : colonnes du fichier telles quelles, ou modèle reconnu par le contenu
-function readModeSelect(f) {
-  const opts = [{ value: "", label: "Colonnes du fichier, telles quelles" }, ...(state.presets || [])];
-  return `
-    <div class="sqrrl-read-mode-group fr-mt-1w">
-      <label class="fr-text--sm fr-mb-0">Lecture des fichiers :</label>
-      <select class="fr-select sqrrl-read-mode">
-        ${opts
-          .map((o) => `<option value="${esc(o.value)}" ${(f.preset || "") === o.value ? "selected" : ""}>${esc(o.label)}</option>`)
-          .join("")}
-      </select>
-    </div>`;
 }
 
 function previewHtml(f) {
   if (!f.headers.length) {
-    return f.preset
-      ? '<p class="fr-text--sm sqrrl-ko fr-mt-1w">Aucune colonne reconnue dans le fichier d\'exemple pour ce modèle.</p>'
-      : '<p class="fr-text--sm fr-text-mention--grey fr-mt-1w">Aperçu indisponible</p>';
+    return '<p class="fr-text--sm fr-text-mention--grey fr-mt-1w">Aperçu indisponible</p>';
   }
-  let info = `Exemple « ${esc((f.example?.filename || "").trim())} » : ${f.sample_rows} ligne${f.sample_rows > 1 ? "s" : ""} retenue${f.sample_rows > 1 ? "s" : ""}`;
-  if (f.diag) {
-    const parts = Object.entries(f.diag).map(([name, cols]) =>
-      cols.length ? `${esc(name)} ← colonne${cols.length > 1 ? "s" : ""} ${cols.join(", ")}` : `${esc(name)} : non trouvé`,
-    );
-    info += ` · ${parts.join(" · ")}`;
-  }
+  const n = f.sample_rows;
+  const info = `Exemple « ${esc((f.example?.filename || "").trim())} » : ${n} ligne${n > 1 ? "s" : ""} retenue${n > 1 ? "s" : ""} · ${f.headers.length} colonne${f.headers.length > 1 ? "s" : ""}`;
   return renderMiniGrid(f) + `<p class="fr-text--xs fr-text-mention--grey fr-mt-1w fr-mb-0">${info}</p>`;
-}
-
-async function changeReadMode(f, sel, box) {
-  const preset = sel.value || null;
-  sel.disabled = true;
-  box.innerHTML = '<p class="fr-text--sm sqrrl-wait fr-mt-1w">Lecture du fichier d\'exemple…</p>';
-  try {
-    const res = await fetch("/api/preview", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ds_token: $("ds_token").value.trim(), example: f.example, preset, ...readOptions() }),
-    });
-    const data = await res.json();
-    if (data.error) throw new Error(data.error);
-    Object.assign(f, data);
-    box.innerHTML = previewHtml(f);
-  } catch (e) {
-    sel.value = f.preset || "";
-    box.innerHTML = previewHtml(f);
-    toast("Erreur : " + e.message, "error");
-  } finally {
-    sel.disabled = false;
-  }
 }
 
 function renderMiniGrid(f) {
@@ -638,9 +612,6 @@ $("btn-import").addEventListener("click", async () => {
         demarche_number: parseInt(demarche_number),
         on_duplicate,
         selected_labels: [...state.selected],
-        presets: Object.fromEntries(
-          state.fields.filter((f) => state.selected.has(f.label) && f.preset).map((f) => [f.label, f.preset]),
-        ),
         templates: Object.fromEntries(
           state.fields
             .filter((f) => state.selected.has(f.label))
@@ -681,7 +652,7 @@ $("btn-import").addEventListener("click", async () => {
   $("progress-log").innerHTML = "";
   $("table-stats").innerHTML = "";
   $("progress-title").textContent = "Import en cours…";
-  show("step-progress");
+  goTo("step-progress");
   $("btn-import").disabled = true;
 
   // Stats indexées par label de champ (le nom de table réel peut être ajusté par Grist)
@@ -768,15 +739,19 @@ $("btn-import").addEventListener("click", async () => {
   };
 });
 
+const plural = (n, word) => `${n} ${word}${n > 1 ? "s" : ""}`;
+
 function renderTableStats(tableStats) {
   $("table-stats").innerHTML = Object.values(tableStats)
     .map(
       (s) => `
     <div class="sqrrl-table-stat">
       <span class="sqrrl-table-stat-name">${esc(s.table)}</span>
-      <span class="sqrrl-stat-ok">${s.imported} ✓</span>
-      <span class="sqrrl-stat-muted">${s.skipped} –</span>
-      <span class="sqrrl-stat-err">${s.errors} ✗</span>
+      <ul class="fr-badges-group">
+        <li><p class="fr-badge fr-badge--sm fr-badge--success">${plural(s.imported, "importé")}</p></li>
+        <li><p class="fr-badge fr-badge--sm fr-badge--info">${plural(s.skipped, "ignoré")}</p></li>
+        <li><p class="fr-badge fr-badge--sm ${s.errors ? "fr-badge--error" : "fr-badge--no-icon"}">${plural(s.errors, "erreur")}</p></li>
+      </ul>
     </div>`,
     )
     .join("");

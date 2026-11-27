@@ -3,7 +3,7 @@ Lecture robuste des tableurs déposés par les usagers.
 
 Cas gérés :
 - en-têtes écrits différemment d'un fichier à l'autre (retours à la ligne, espaces insécables,
-  « envoi\\nFR + 10 chiffres » vs « envoiFR + 10 chiffres ») → rapprochés par une clé canonique ;
+  ponctuation) → rapprochés par une clé canonique ;
 - colonnes répétées côte à côte (l'usager recopie le bloc d'en-têtes au lieu d'ajouter des lignes)
   → les blocs sont empilés les uns sous les autres ;
 - colonnes et lignes vides, lignes vides en tête de feuille ;
@@ -48,7 +48,7 @@ MIN_PREFIX = 8
 def match_key(key: str, keys) -> str | None:
     """
     Clé connue correspondant à `key` : identique, ou l'une est le début de l'autre
-    (« Numéro des bovins » ↔ « Numéro des bovins de l'envoi FR + 10 chiffres… »).
+    (« Numéro d'identification » ↔ « Numéro d'identification (10 chiffres, sans espace) »).
     """
     if key in keys:
         return key
@@ -124,7 +124,7 @@ def _to_number(s: pd.Series) -> pd.Series:
     return num
 
 
-# Valeur « de donnée » plutôt que d'en-tête : nombre, date, ou code type FR6415263801 / 64 120 051
+# Valeur « de donnée » plutôt que d'en-tête : nombre, date, ou code type AB1234567890 / 64 120 051
 _DATA_RE = re.compile(r"^([A-Z]{2}\s?)?\d[\d\s.,/:-]{3,}$")
 HEADER_SCAN_ROWS = 15
 
@@ -142,7 +142,7 @@ def _is_data(v) -> bool:
 def detect_header(raw: pd.DataFrame, known_headers: list[str] | None = None) -> tuple[int | None, int]:
     """
     Repère la ligne d'en-tête parmi les premières lignes :
-    - ignore les lignes de titre (une seule cellule remplie, ex. « LISTE DES ANIMAUX ») ;
+    - ignore les lignes de titre (une seule cellule remplie, ex. « LISTE DES INSCRITS ») ;
     - privilégie une ligne qui reprend des en-têtes déjà connus pour cette table ;
     - si la 1re ligne exploitable contient surtout des données, le fichier n'a pas d'en-tête.
     Retourne (index de la ligne d'en-tête ou None, index de la 1re ligne de données).
@@ -224,7 +224,7 @@ def read_table(content: bytes, kind: str, compact_text: bool = False,
     df = df.replace("", None).infer_objects()
     for col in df.columns:
         s = df[col]
-        # Texte entièrement numérique → nombre, sauf codes à zéro initial (ex. EDE « 01234567 »)
+        # Texte entièrement numérique → nombre, sauf codes à zéro initial (ex. code postal « 01000 »)
         # (pandas ≥ 3 type les textes en « str » et non plus en « object »)
         is_text = pt.is_object_dtype(s) or pt.is_string_dtype(s)
         if is_text and not s.map(lambda v: isinstance(v, str) and bool(re.match(r"^0\d", v))).any():

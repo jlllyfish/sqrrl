@@ -61,9 +61,9 @@
             <div class="fr-card__body">
               <div class="fr-card__content">
                 <div class="fr-badge fr-badge--blue-cumulus fr-mb-2w">
-                  01 — Paramètres
+                  01 — Connexion
                 </div>
-                <h2 class="fr-h4">Connexion</h2>
+                <h2 class="fr-h4" tabindex="-1">Connexion</h2>
 
                 <div class="fr-grid-row fr-grid-row--gutters">
                   <div class="fr-col-12 fr-col-md-6">
@@ -156,10 +156,10 @@
           <div class="fr-card fr-card--no-arrow fr-mb-4w">
             <div class="fr-card__body">
               <div class="fr-card__content">
-                <div class="fr-badge fr-badge--green-bourgeon fr-mb-2w">
-                  Filtres
+                <div class="fr-badge fr-badge--blue-cumulus fr-mb-2w">
+                  02 — Filtres
                 </div>
-                <h2 class="fr-h4" id="filters-title">Filtres</h2>
+                <h2 class="fr-h4" id="filters-title" tabindex="-1">Filtres</h2>
 
                 <div class="fr-grid-row fr-grid-row--gutters">
                   <div class="fr-col-12 fr-col-md-6">
@@ -237,7 +237,7 @@
                       <input type="checkbox" id="opt-compact" />
                       <label class="fr-label" for="opt-compact">
                         Supprimer les espaces dans les valeurs texte
-                        <span class="fr-hint-text">Pour des identifiants : « FR64 1514 3204 » → « FR6415143204 ». À éviter si le tableau contient des noms ou adresses.</span>
+                        <span class="fr-hint-text">Pour des identifiants : « AB 12 34 56 » → « AB123456 ». À éviter si le tableau contient des noms ou adresses.</span>
                       </label>
                     </div>
                   </div>
@@ -265,9 +265,9 @@
             <div class="fr-card__body">
               <div class="fr-card__content">
                 <div class="fr-badge fr-badge--blue-cumulus fr-mb-2w">
-                  02 — Champs PJ
+                  03 — Champs PJ
                 </div>
-                <h2 class="fr-h4" id="demarche-title">Champs PJ disponibles</h2>
+                <h2 class="fr-h4" id="demarche-title" tabindex="-1">Champs PJ disponibles</h2>
                 <p class="fr-text--sm fr-text-mention--grey fr-mb-3w">
                   Sélectionnez les champs à importer. Chaque champ sélectionné
                   créera une table distincte dans Grist.
@@ -294,10 +294,10 @@
           <div class="fr-card fr-card--no-arrow fr-mb-4w">
             <div class="fr-card__body">
               <div class="fr-card__content">
-                <div class="fr-badge fr-badge--purple-glycine fr-mb-2w">
-                  Import
+                <div class="fr-badge fr-badge--blue-cumulus fr-mb-2w">
+                  04 — Import
                 </div>
-                <h2 class="fr-h4" id="progress-title">Import en cours…</h2>
+                <h2 class="fr-h4" id="progress-title" tabindex="-1">Import en cours…</h2>
 
                 <!-- Barre de progression -->
                 <div class="sqrrl-progress-wrap fr-mt-2w fr-mb-1w">
@@ -318,6 +318,7 @@
             </div>
           </div>
         </section>
+        <div id="scroll-spacer" aria-hidden="true"></div>
       </div>
     </main>
 

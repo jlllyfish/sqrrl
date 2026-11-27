@@ -204,44 +204,33 @@
   flex: 1;
   font-weight: 500;
 }
-.sqrrl-stat-ok {
-  color: var(--text-default-success);
-}
-.sqrrl-stat-muted {
-  color: var(--text-mention-grey);
-}
-.sqrrl-stat-err {
-  color: var(--text-default-error);
+.sqrrl-table-stat .fr-badges-group {
+  margin: 0;
 }
 
-/* Field cards */
+/* Champs PJ */
 .sqrrl-field-card {
   border: 1px solid var(--border-default-grey);
-  border-radius: 4px;
-  padding: 1rem;
-  margin-bottom: 0.75rem;
 }
 
 .sqrrl-field-card-header {
   display: flex;
-  align-items: center;
-  gap: 1rem;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
   flex-wrap: wrap;
 }
 
-.sqrrl-field-label {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  flex: 1;
-  font-weight: 500;
-  cursor: pointer;
+.sqrrl-field-check {
+  flex: 1 1 20rem;
 }
 
-.sqrrl-field-meta {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
+.sqrrl-field-check .fr-label {
+  font-weight: 500;
+}
+
+.sqrrl-field-badges {
+  margin: 0;
 }
 
 /* Mini-grid aperçu */
@@ -355,17 +344,10 @@
   }
 }
 
-/* Mode de lecture d'un champ */
-.sqrrl-read-mode-group {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  flex-wrap: wrap;
+/* Blocs d'étape : arrivée par défilement, titre focusable */
+main section {
+  scroll-margin-top: 1rem;
 }
-.sqrrl-read-mode {
-  width: auto;
-  max-width: 100%;
-  padding-top: 0.25rem;
-  padding-bottom: 0.25rem;
-  font-size: 0.875rem;
+main section h2:focus {
+  outline: none;
 }
