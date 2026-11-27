@@ -12,7 +12,8 @@ Import des pièces jointes tableur (.xlsx, .xls, .ods, .csv, .txt tabulé) d'une
 4. Import en flux (SSE) de tous les dossiers filtrés. Pour chaque champ :
    - la table est créée si besoin, les colonnes nouvelles sont ajoutées au fil de l'eau ;
    - doublons (même `dossier_number`) : **Ignorer**, **Remplacer** (nouvelles lignes insérées avant suppression des anciennes) ou **Ajouter quand même**.
-   - PJ téléchargées en parallèle (6 à la fois, 16 dossiers d'avance), doublons repérés en une requête au départ
+   - PJ téléchargées en parallèle (4 à la fois par défaut, variable `DOWNLOAD_WORKERS`, 16 dossiers d'avance ;
+     connexion neuve et jusqu'à 3 essais par fichier), doublons repérés en une requête au départ
      (les dossiers ignorés ne sont pas téléchargés), lignes écrites dans Grist par lots (≤ 500 lignes ou toutes les 3 s) ;
      si un lot est refusé, ses dossiers sont réécrits un à un pour isoler celui en erreur.
 

@@ -55,7 +55,8 @@ JOBS_LOCK = threading.Lock()
 JOB_TTL = 300  # secondes
 DUPLICATE_MODES = ("skip", "update", "append")
 PREFETCH = 16           # dossiers dont les PJ sont téléchargées en avance
-DOWNLOAD_WORKERS = 6    # téléchargements simultanés
+# Téléchargements simultanés (DOWNLOAD_WORKERS=1 pour revenir au téléchargement un par un)
+DOWNLOAD_WORKERS = max(1, int(os.getenv("DOWNLOAD_WORKERS", "4")))
 FLUSH_SECONDS = 3       # écriture Grist groupée au plus tard toutes les N secondes
 
 

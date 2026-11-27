@@ -1,4 +1,5 @@
 import os
+import time
 
 import requests
 from dotenv import load_dotenv
@@ -334,11 +335,25 @@ def iter_dossiers(demarche_number, token, states=None, groupe_numbers=None):
     yield ("done", {"total": total})
 
 
+DOWNLOAD_ATTEMPTS = 3
+
+
 def download_file(url: str, token: str) -> bytes:
-    # Les URLs de fichiers DS sont pré-signées : ne pas y envoyer le token
-    if "temp_url_sig" in url or "static.demarches" in url:
-        response = _http.get(url, timeout=TIMEOUT)
-    else:
-        response = _http.get(url, headers={"Authorization": f"Bearer {token}"}, timeout=TIMEOUT)
-    response.raise_for_status()
-    return response.content
+    """
+    Télécharge une PJ. Chaque essai ouvre une connexion neuve : le serveur de fichiers DN coupe
+    les connexions réutilisées ou simultanées (SSL « UNEXPECTED_EOF »). Coupure ou délai dépassé :
+    jusqu'à 3 essais, espacés de 1 puis 2 s.
+    """
+    # Les URLs de fichiers DN sont pré-signées : ne pas y envoyer le token
+    presigned = "temp_url_sig" in url or "static.demarches" in url
+    headers = None if presigned else {"Authorization": f"Bearer {token}"}
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            response = requests.get(url, headers=headers, timeout=TIMEOUT)
+            response.raise_for_status()
+            return response.content
+        except (requests.ConnectionError, requests.Timeout) as e:
+            if attempt == DOWNLOAD_ATTEMPTS:
+                raise ConnectionError(f"téléchargement impossible après {attempt} essais "
+                                      f"(connexion interrompue : {type(e).__name__})") from e
+            time.sleep(attempt)
