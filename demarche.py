@@ -103,6 +103,31 @@ fragment Desc on ChampDescriptor {
 """
 
 
+def public_ip() -> str | None:
+    """Adresse IP publique de ce serveur (celle que voit l'API DN), ou None si indéterminable."""
+    for url in ("https://api.ipify.org", "https://ifconfig.me/ip"):
+        try:
+            r = requests.get(url, timeout=5)
+            if r.ok and r.text.strip():
+                return r.text.strip()
+        except requests.RequestException:
+            continue
+    return None
+
+
+def _forbidden_message(resp: requests.Response) -> str:
+    """403 de l'API DN : en pratique, token restreint à des adresses IP qui n'incluent pas ce serveur."""
+    try:
+        detail = "; ".join(e.get("message", "") for e in resp.json().get("errors") or [])
+    except ValueError:
+        detail = ""
+    ip = public_ip()
+    where = f"l'adresse IP {ip}" if ip else "l'adresse IP publique de ce serveur"
+    msg = (f"Accès refusé par l'API DN (403). Le token est sans doute limité à certaines adresses IP : "
+           f"ajoutez {where} aux adresses autorisées du token, dans votre profil DN.")
+    return f"{msg} (DN : {detail})" if detail else msg
+
+
 def _gql(token: str, query: str, variables: dict) -> dict:
     """
     Exécute une requête GraphQL. Les erreurs partielles (un dossier ou un fichier illisible,
@@ -111,6 +136,8 @@ def _gql(token: str, query: str, variables: dict) -> dict:
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     resp = requests.post(DS_API_URL, json={"query": query, "variables": variables},
                          headers=headers, timeout=TIMEOUT)
+    if resp.status_code == 403:
+        raise ValueError(_forbidden_message(resp))
     resp.raise_for_status()
     data = resp.json()
     if data.get("errors"):

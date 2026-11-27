@@ -109,7 +109,8 @@ async function runCheckDs() {
 }
 
 function dsErrorMessage(msg) {
-  if (/401|unauthorized|token/i.test(msg)) return "Token DS refusé";
+  if (/\(403\)/.test(msg)) return msg; // restriction d'adresse IP : le message indique l'IP à autoriser
+  if (/401|unauthorized|token/i.test(msg)) return "Token DN refusé";
   if (/not found|introuvable|null|permission|autoris/i.test(msg))
     return "Démarche introuvable ou non accessible avec ce token";
   return msg;
