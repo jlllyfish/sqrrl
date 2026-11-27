@@ -54,8 +54,20 @@ def match_key(key: str, keys) -> str | None:
         return key
     if len(key) < MIN_PREFIX:
         return None
-    candidates = [k for k in keys if len(k) >= MIN_PREFIX and (k.startswith(key) or key.startswith(k))]
+    candidates = [k for k in keys if len(k) >= MIN_PREFIX and _is_prefix_match(key, k)]
     return max(candidates, key=len) if candidates else None
+
+
+def _is_prefix_match(a: str, b: str) -> bool:
+    """
+    L'une des clés commence par l'autre, sans couper un nombre : « colonne1 » ne correspond pas
+    à « colonne10 », ni « question2 » à « question2b » (numérotations distinctes).
+    """
+    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+    if not long_.startswith(short):
+        return False
+    nxt = long_[len(short):len(short) + 1]
+    return not (short[-1].isdigit() and nxt.isalnum())
 
 
 def _compact(v):
