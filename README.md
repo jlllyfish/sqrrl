@@ -30,6 +30,38 @@ Seule la première feuille est lue. Sont gérés automatiquement :
 
 Options : ignorer les lignes sans valeur en 1re colonne (totaux, notes), supprimer les espaces dans les valeurs texte (identifiants type « AB 12 34 56 »).
 
+### Profils d'import (fichiers à format fixe)
+
+Pour un fichier dont le format est connu d'avance (ex. fichiers d'import de l'enquête SLS), un **profil** indique
+quelle colonne du fichier va dans quelle colonne Grist, avec quel type. Les profils ne sont pas dans le code :
+Sqrrl les lit dans deux tables du document Grist cible. Sans ces tables, rien ne change.
+
+| `Sqrrl_Profils` (une ligne par profil) | |
+|---|---|
+| `nom` | nom affiché (« SLS 2027 ») |
+| `champ_pj` | libellé du champ PJ DN : le profil y est présélectionné (facultatif) |
+| `table_cible` | table Grist où écrire, existante (ex. table OTP) ou créée |
+| `entete` | `oui` si le fichier a une ligne d'en-tête, sinon colonnes repérées par position |
+| `nb_colonnes` | nombre de colonnes attendu : les lignes différentes sont écartées et signalées (facultatif) |
+
+| `Sqrrl_Profils_Colonnes` (une ligne par colonne) | |
+|---|---|
+| `profil` | nom du profil (ou référence vers `Sqrrl_Profils`) |
+| `source` | position dans le fichier (`1`, `2`…) ou texte de l'en-tête |
+| `colonne_cible` | ID de la colonne Grist (créée si absente) |
+| `type` | `Texte`, `Entier`, `Décimal` ou `Date` (Texte par défaut) |
+| `libelle` | libellé si Sqrrl crée la colonne (facultatif) |
+
+Le plus simple est d'importer deux CSV nommés `Sqrrl_Profils.csv` et `Sqrrl_Profils_Colonnes.csv` dans le document.
+À l'étape 03, chaque champ PJ propose la liste des profils. Le profil ne contient aucune logique métier :
+contrôles et calculs se font dans Grist, en colonnes formules.
+
+Écrire dans une table partagée (ex. table OTP) est sans risque pour ses propres lignes :
+- seules les lignes écrites par Sqrrl (`source_filename` rempli) comptent comme doublons, et seules elles
+  peuvent être remplacées ;
+- avec un profil, Sqrrl ne change jamais le type d'une colonne existante ;
+- aucune valeur n'est envoyée aux colonnes formules.
+
 ## Installation
 
 ```bash

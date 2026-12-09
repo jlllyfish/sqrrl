@@ -60,6 +60,7 @@ let state = {
   selected: new Set(),
   selectedStates: null,
   selectedGroupes: [],
+  profiles: [], // profils d'import trouvés dans le document Grist
 };
 
 // ── Étape 1 : vérification des connexions ────────────────────────────────────
@@ -374,6 +375,9 @@ $("btn-confirm-filters").addEventListener("click", async () => {
         demarche_number: parseInt(demarche_number),
         states: state.selectedStates,
         groupe_numbers: state.selectedGroupes.length ? state.selectedGroupes : null,
+        // Document Grist : Sqrrl y cherche les profils d'import (tables Sqrrl_Profils…)
+        grist_token: $("grist_token").value.trim(),
+        doc_id: $("doc_id").value.trim(),
         ...readOptions(),
       }),
     });
@@ -394,6 +398,8 @@ $("btn-confirm-filters").addEventListener("click", async () => {
 
     state.fields = data.fields;
     state.scanned = data.scanned;
+    state.profiles = data.profiles || [];
+    (data.profile_warnings || []).forEach((w) => toast(w, "warning"));
     state.selected = new Set(data.fields.filter((f) => f.found).map((f) => f.label));
 
     let subtitle = "";
@@ -487,13 +493,16 @@ function fieldCard(f, checked) {
   const div = document.createElement("div");
   div.className = `sqrrl-field-card fr-p-2w fr-mb-2w${f.found ? "" : " sqrrl-field-card--muted"}`;
   const plural = state.scanned > 1 ? "s" : "";
-  const badges = f.found
+  const profilBadge = f.profil
+    ? `<li><p class="fr-badge fr-badge--sm fr-badge--purple-glycine fr-badge--no-icon">Profil ${esc(f.profil)}</p></li>`
+    : "";
+  const badges = profilBadge + (f.found
     ? `<li><p class="fr-badge fr-badge--sm fr-badge--success" title="Dossiers contenant un tableur pour ce champ, parmi les ${state.scanned} plus récents analysés">${f.seen} / ${state.scanned} dossier${plural}</p></li>`
       + Object.entries(f.exts || {})
         .sort((a, b) => b[1] - a[1])
         .map(([e, n]) => `<li><p class="fr-badge fr-badge--sm fr-badge--blue-ecume">.${esc(e)} × ${n}</p></li>`)
         .join("")
-    : `<li><p class="fr-badge fr-badge--sm fr-badge--warning">Aucun tableur trouvé</p></li>`;
+    : `<li><p class="fr-badge fr-badge--sm fr-badge--warning">Aucun tableur trouvé</p></li>`);
   const exts = Object.entries(f.exts || {})
     .sort((a, b) => b[1] - a[1])
     .map(([e, n]) => `${esc(e)} ×${n}`)
@@ -516,21 +525,74 @@ function fieldCard(f, checked) {
       </div>
       <ul class="fr-badges-group sqrrl-field-badges">${badges}</ul>
     </div>
+    ${profileSelectHtml(f, id)}
     <div class="sqrrl-preview">${f.found ? previewHtml(f) : diag}</div>
   `;
   const cb = div.querySelector(".field-check");
   cb.dataset.label = f.label; // via dataset : pas d'échappement nécessaire
   cb.addEventListener("change", onFieldCheck);
+  div.querySelector(".sqrrl-profile")?.addEventListener("change", (e) => changeProfile(f, div, e.target));
   return div;
+}
+
+// Liste des profils d'import (seulement si le document Grist en contient)
+function profileSelectHtml(f, id) {
+  if (!state.profiles?.length) return "";
+  const opts = state.profiles
+    .map((p) => `<option value="${esc(p.nom)}" ${p.nom === f.profil ? "selected" : ""}>${esc(p.nom)} → table ${esc(p.table)}</option>`)
+    .join("");
+  return `
+    <div class="fr-select-group fr-mt-2w fr-mb-1w sqrrl-profile-group">
+      <label class="fr-label" for="${id}-profil">Profil d'import
+        <span class="fr-hint-text">Correspondance des colonnes définie dans le document Grist (table Sqrrl_Profils)</span>
+      </label>
+      <select class="fr-select sqrrl-profile" id="${id}-profil" ${f.found ? "" : "disabled"}>
+        <option value="" ${f.profil ? "" : "selected"}>Aucun : colonnes telles que dans le fichier</option>
+        ${opts}
+      </select>
+    </div>`;
+}
+
+// Changement de profil : l'aperçu est recalculé côté serveur
+async function changeProfile(f, card, select) {
+  const profil = select.value || null;
+  select.disabled = true;
+  try {
+    const res = await fetch("/api/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ds_token: $("ds_token").value.trim(),
+        grist_token: $("grist_token").value.trim(),
+        doc_id: $("doc_id").value.trim(),
+        example: f.example,
+        profil,
+        ...readOptions(),
+      }),
+    });
+    const data = await res.json();
+    if (data.error) throw new Error(data.error);
+    Object.assign(f, data);
+    f.table_name = profil ? state.profiles.find((p) => p.nom === profil)?.table || f.default_table : f.default_table;
+    card.replaceWith(fieldCard(f, state.selected.has(f.label)));
+  } catch (e) {
+    toast("Aperçu impossible : " + e.message, "error");
+    select.value = f.profil || "";
+    select.disabled = false;
+  }
 }
 
 function previewHtml(f) {
   if (!f.headers.length) {
-    return '<p class="fr-text--sm fr-text-mention--grey fr-mt-1w">Aperçu indisponible</p>';
+    const why = (f.warnings || []).map((w) => ` : ${esc(w)}`).join("");
+    return `<p class="fr-text--sm fr-text-mention--grey fr-mt-1w">Aperçu indisponible${why}</p>`;
   }
   const n = f.sample_rows;
   const info = `Exemple « ${esc((f.example?.filename || "").trim())} » : ${n} ligne${n > 1 ? "s" : ""} retenue${n > 1 ? "s" : ""} · ${f.headers.length} colonne${f.headers.length > 1 ? "s" : ""}`;
-  return renderMiniGrid(f) + `<p class="fr-text--xs fr-text-mention--grey fr-mt-1w fr-mb-0">${info}</p>`;
+  const warns = (f.warnings || [])
+    .map((w) => `<p class="fr-text--xs fr-mt-1w fr-mb-0 sqrrl-warning">⚠ ${esc(w)}</p>`)
+    .join("");
+  return renderMiniGrid(f) + `<p class="fr-text--xs fr-text-mention--grey fr-mt-1w fr-mb-0">${info}</p>` + warns;
 }
 
 function renderMiniGrid(f) {
@@ -612,6 +674,9 @@ $("btn-import").addEventListener("click", async () => {
         demarche_number: parseInt(demarche_number),
         on_duplicate,
         selected_labels: [...state.selected],
+        profiles: Object.fromEntries(
+          state.fields.filter((f) => state.selected.has(f.label) && f.profil).map((f) => [f.label, f.profil]),
+        ),
         templates: Object.fromEntries(
           state.fields
             .filter((f) => state.selected.has(f.label))
@@ -704,11 +769,13 @@ $("btn-import").addEventListener("click", async () => {
         `✓ Dossier #${msg.dossier} → ${msg.table} (${msg.rows} lignes${msg.replaced ? ", remplacées" : ""})`,
         "sqrrl-log-ok",
       );
+      (msg.warnings || []).forEach((w) => addLog(`   ⚠ ${w}`, "sqrrl-log-warn"));
     }
     if (msg.type === "skip") {
       bump(msg, "skipped");
       const reason = { duplicate: "déjà importé", no_rows: "aucune ligne reconnue dans le fichier" }[msg.reason] || "sans PJ";
       addLog(`– Dossier #${msg.dossier} · ${msg.table} ignoré (${reason})`, "sqrrl-log-skip");
+      (msg.warnings || []).forEach((w) => addLog(`   ⚠ ${w}`, "sqrrl-log-warn"));
     }
     if (msg.type === "error") {
       bump(msg, "errors");

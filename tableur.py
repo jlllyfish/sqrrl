@@ -9,6 +9,7 @@ Cas gérés :
 - colonnes et lignes vides, lignes vides en tête de feuille ;
 - nombres entiers devenus flottants à cause des cellules vides (64120051.0 → 64120051).
 """
+import csv
 import io
 import re
 import unicodedata
@@ -87,9 +88,24 @@ def _decode(content: bytes) -> str:
     raise ValueError("Encodage non reconnu")
 
 
-def _read_tabbed(text: str) -> pd.DataFrame:
-    """Texte tabulé : une ligne = un enregistrement. Les lignes de longueur différente sont complétées."""
-    rows = [[c if c.strip() else None for c in line.split("\t")] for line in text.splitlines()]
+DELIMITERS = (";", ",", "\t", "|")
+
+
+def _guess_delimiter(text: str) -> str:
+    """Séparateur le plus régulier sur les 20 premières lignes non vides (une ligne de titre ne trompe pas)."""
+    lines = [ln for ln in text.splitlines() if ln.strip()][:20]
+
+    def score(d):
+        counts = sorted(ln.count(d) for ln in lines)
+        return counts[len(counts) // 2] if counts else 0   # médiane
+
+    best = max(DELIMITERS, key=score)
+    return best if score(best) > 0 else ","
+
+
+def _read_delimited(text: str, delimiter: str) -> pd.DataFrame:
+    """Texte délimité : une ligne = un enregistrement ; lignes de longueur différente complétées."""
+    rows = [[c if c.strip() else None for c in r] for r in csv.reader(io.StringIO(text), delimiter=delimiter)]
     width = max(map(len, rows), default=0)
     return pd.DataFrame([r + [None] * (width - len(r)) for r in rows], dtype=object)
 
@@ -97,17 +113,11 @@ def _read_tabbed(text: str) -> pd.DataFrame:
 def read_raw(content: bytes, kind: str) -> pd.DataFrame:
     if kind == "txt":
         text = _decode(content)
-        if "\t" in text:
-            return _read_tabbed(text)
-        kind = "csv"  # .txt sans tabulation : séparateur détecté comme pour un CSV
+        # .txt tabulé (ex. SLS) ; sinon séparateur détecté comme pour un CSV
+        return _read_delimited(text, "\t" if "\t" in text else _guess_delimiter(text))
     if kind == "csv":
-        for enc in ("utf-8-sig", "cp1252"):
-            try:
-                return pd.read_csv(io.BytesIO(content), header=None, sep=None, engine="python",
-                                   encoding=enc, dtype=object)
-            except UnicodeDecodeError:
-                continue
-        raise ValueError("Encodage CSV non reconnu")
+        text = _decode(content)
+        return _read_delimited(text, _guess_delimiter(text))
     return pd.read_excel(io.BytesIO(content), header=None, engine="odf" if kind == "ods" else None)
 
 

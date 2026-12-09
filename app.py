@@ -33,6 +33,7 @@ from grist import (
     column_types,
     convert_columns_to_text,
     create_table,
+    data_columns,
     delete_rows,
     df_to_records,
     ensure_columns,
@@ -44,6 +45,7 @@ from grist import (
     list_tables,
     to_cell,
 )
+from profils import Profil, apply_profile, load_profiles, suggest_profile
 from tableur import ColumnRegistry, read_table
 from utils import unique_table_names
 
@@ -83,22 +85,50 @@ def file_to_df(f: dict, ds_token: str, dossier_number: int, registry: ColumnRegi
     return df
 
 
-def build_preview(content: bytes, f: dict, options: dict) -> dict:
+def profile_to_df(f: dict, dossier_number: int, profil: Profil, options: dict,
+                  content: bytes) -> tuple[pd.DataFrame, dict]:
+    """Lit un fichier selon un profil et ajoute le n° de dossier et le nom du fichier source."""
+    df, infos = apply_profile(content, f["kind"], profil, options)
+    df.insert(0, "source_filename", (f.get("filename") or "").strip())
+    df.insert(0, "dossier_number", dossier_number)
+    infos["types"] = {"dossier_number": "Int", "source_filename": "Text", **infos["types"]}
+    return df, infos
+
+
+def build_preview(content: bytes, f: dict, options: dict, profil: Profil | None = None) -> dict:
     """Aperçu d'un fichier d'exemple : colonnes, types, 5 premières lignes, nombre de lignes."""
-    reg = ColumnRegistry()
-    df = read_file(content, f["kind"], reg, options)
+    if profil:
+        df, infos = apply_profile(content, f["kind"], profil, options)
+        types, labels, warnings = infos["types"], {c.cible: c.cible for c in profil.colonnes}, infos["warnings"]
+    else:
+        reg = ColumnRegistry()
+        df = read_file(content, f["kind"], reg, options)
+        types, labels, warnings = {c: infer_grist_type(df[c]) for c in df.columns}, reg.labels, []
     schema = []
     for col in df.columns:
         non_null = df[col].dropna()
-        sample = to_cell(non_null.iloc[0]) if not non_null.empty else None
-        schema.append({"id": col, "original": reg.labels.get(col, col), "type": infer_grist_type(df[col]),
+        sample = to_cell(non_null.iloc[0], types[col]) if not non_null.empty else None
+        schema.append({"id": col, "original": labels.get(col, col), "type": types[col],
                        "sample": "" if sample is None else str(sample)})
     return {
         "schema": schema,
-        "headers": [reg.labels.get(c, c) for c in df.columns],
-        "rows": [[to_cell(v) for v in row] for row in df.head(5).itertuples(index=False, name=None)],
+        "headers": [labels.get(c, c) for c in df.columns],
+        "rows": [[to_cell(v, types[c]) for c, v in zip(df.columns, row, strict=True)]
+                 for row in df.head(5).itertuples(index=False, name=None)],
         "sample_rows": len(df),
+        "profil": profil.nom if profil else None,
+        "warnings": warnings,
     }
+
+
+def _profiles_for(body: dict) -> tuple[dict, list[str]]:
+    """Profils du document Grist indiqué dans la requête ({} si pas de document ou pas de profils)."""
+    if not body.get("grist_token") or not body.get("doc_id"):
+        return {}, []
+    try:
+        return load_profiles(body["doc_id"].strip(), body["grist_token"].strip())
+    except requests.RequestException as e:
+        return {}, [f"Profils Grist illisibles : {e}"]
 
 
 def _read_options(body: dict) -> dict:
@@ -168,6 +198,7 @@ def get_fields():
 
     def generate():
         try:
+            profiles, profile_warnings = _profiles_for(body)
             result = None
             for kind, payload in scan_fields(
                 int(demarche_number), ds_token,
@@ -184,8 +215,10 @@ def get_fields():
             fields_info = []
             with_files = [lb for lb, info in fields.items() if info["files"]]
             for label, info in fields.items():
-                preview = {"schema": [], "headers": [], "rows": [], "sample_rows": None}
+                preview = {"schema": [], "headers": [], "rows": [], "sample_rows": None,
+                           "profil": None, "warnings": []}
                 example = None
+                profil = profiles.get(suggest_profile(profiles, label))
                 if info["files"]:
                     f = info["files"][0]
                     example = {k: f.get(k) for k in ("url", "filename", "kind", "contentType")}
@@ -195,13 +228,16 @@ def get_fields():
                                          f"{(f.get('filename') or '').strip()}…"})
                     try:
                         content = download_file(f["url"], ds_token)
-                        preview = build_preview(content, f, options)
-                    except Exception:  # noqa: BLE001 — fichier usager illisible : l'aperçu est juste omis
+                        preview = build_preview(content, f, options, profil)
+                    except Exception as e:  # noqa: BLE001 — fichier usager illisible : l'aperçu est juste omis
                         traceback.print_exc()
+                        preview["warnings"] = [f"Aperçu impossible : {e}"]
+                preview["profil"] = profil.nom if profil else None
 
                 fields_info.append({
                     "label": label,
-                    "table_name": table_names[label],
+                    "table_name": profil.table_cible if profil else table_names[label],
+                    "default_table": table_names[label],
                     "seen": info["seen"],
                     "found": bool(info["files"]),
                     "pj_seen": info["pj_seen"],
@@ -212,13 +248,38 @@ def get_fields():
 
             # Champs avec tableur trouvé d'abord, puis les plus fréquents
             fields_info.sort(key=lambda f: (not f["found"], -f["seen"]))
-            yield ndjson({"type": "result", "title": title, "scanned": scanned, "fields": fields_info})
+            yield ndjson({"type": "result", "title": title, "scanned": scanned, "fields": fields_info,
+                          "profiles": [p.resume() for p in profiles.values()],
+                          "profile_warnings": profile_warnings})
         except (requests.RequestException, ValueError) as e:
             traceback.print_exc()
             yield ndjson({"type": "error", "error": str(e)})
 
     return Response(stream_with_context(generate()), mimetype="application/x-ndjson",
                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.route("/api/preview", methods=["POST"])
+def preview_field():
+    """Recalcule l'aperçu d'un champ avec un autre profil (ou sans profil)."""
+    body = request.json or {}
+    example, ds_token = body.get("example") or {}, body.get("ds_token")
+    if not ds_token or not example.get("url") or example.get("kind") not in ("xlsx", "xls", "ods", "csv", "txt"):
+        return jsonify({"error": "Paramètres manquants"}), 400
+    profil = None
+    if body.get("profil"):
+        profiles, _ = _profiles_for(body)
+        profil = profiles.get(body["profil"])
+        if not profil:
+            return jsonify({"error": f"Profil « {body['profil']} » introuvable dans le document Grist"}), 404
+    try:
+        content = download_file(example["url"], ds_token)
+        return Response(json.dumps(build_preview(content, example, _read_options(body), profil), default=str),
+                        mimetype="application/json")
+    except requests.RequestException as e:
+        return jsonify({"error": f"Téléchargement impossible (lien expiré ?) : {e}"}), 502
+    except Exception as e:  # noqa: BLE001 — fichier usager illisible
+        return jsonify({"error": f"Lecture impossible : {e}"}), 422
 
 
 @app.route("/api/import", methods=["POST"])
@@ -242,6 +303,8 @@ def start_import():
         # En-têtes du fichier d'aperçu, par champ : référence pour les fichiers sans en-tête
         "templates": {k: [str(h) for h in v][:200] for k, v in (body.get("templates") or {}).items()
                       if isinstance(v, list)},
+        # Profil choisi par champ ({label: nom du profil}) ; relu dans Grist au lancement de l'import
+        "profiles": {str(k): str(v) for k, v in (body.get("profiles") or {}).items() if v},
         "created": time.time(),
     }
     job_id = secrets.token_urlsafe(16)
@@ -269,7 +332,7 @@ def import_stream():
         exists = {lab: False for lab in labels}
         colmap = {lab: {} for lab in labels}         # label → {id voulu: id réel}
         registries = {lab: ColumnRegistry() for lab in labels}
-        known_cols = {lab: set() for lab in labels}     # colonnes réelles de la table Grist
+        known_cols = {lab: set() for lab in labels}     # colonnes de données de la table Grist
         col_types = {lab: {} for lab in labels}         # id réel → type Grist
         existing = {lab: {} for lab in labels}          # n° de dossier → row IDs déjà dans Grist
         stats = {lab: {"imported": 0, "skipped": 0, "errors": 0} for lab in labels}
@@ -280,6 +343,7 @@ def import_stream():
         window = deque()   # dossiers lus en avance, PJ en cours de téléchargement
         # Passe à True si le serveur de fichiers refuse les téléchargements simultanés
         serial = {"on": DOWNLOAD_WORKERS == 1}
+        profils = {}       # label → Profil (champs importés selon un profil)
         step = 0
 
         def ev(type_, lab, step_, num, **kw):
@@ -320,8 +384,8 @@ def import_stream():
             for entry, err in done:
                 if err is None:
                     stats[lab]["imported"] += 1
-                    yield ev("imported", lab, entry["step"], entry["num"],
-                             rows=len(entry["records"]), replaced=bool(entry["old_ids"]))
+                    yield ev("imported", lab, entry["step"], entry["num"], rows=len(entry["records"]),
+                             replaced=bool(entry["old_ids"]), warnings=entry.get("warnings") or [])
                 else:
                     stats[lab]["errors"] += 1
                     yield ev("error", lab, entry["step"], entry["num"], msg=str(err))
@@ -351,6 +415,7 @@ def import_stream():
                     continue
 
                 # Lecture des fichiers (téléchargés en parallèle ; à défaut, un par un ici)
+                warnings = []
                 try:
                     reg = registries[lab]
                     contents = []
@@ -368,12 +433,21 @@ def import_stream():
                         if content is None:
                             content = download_file(f["url"], ds_token)
                         contents.append(content)
-                    dfs = [file_to_df(f, ds_token, num, reg, job["options"], content=c)
-                           for (f, _), c in zip(data, contents, strict=True)]
+                    if lab in profils:
+                        dfs, types = [], {}
+                        for (f, _), c in zip(data, contents, strict=True):
+                            df, infos = profile_to_df(f, num, profils[lab], job["options"], c)
+                            dfs.append(df)
+                            types = infos["types"]
+                            warnings += [f"{(f.get('filename') or '').strip()} : {w}" if len(data) > 1 else w
+                                         for w in infos["warnings"]]
+                    else:
+                        dfs = [file_to_df(f, ds_token, num, reg, job["options"], content=c)
+                               for (f, _), c in zip(data, contents, strict=True)]
                     merged = pd.concat(dfs, ignore_index=True) if len(dfs) > 1 else dfs[0]
                     if merged.empty:
                         stats[lab]["skipped"] += 1
-                        yield ev("skip", lab, step_, num, reason="no_rows")
+                        yield ev("skip", lab, step_, num, reason="no_rows", warnings=warnings)
                         continue
                 except Exception as e:  # noqa: BLE001 — fichier usager : toute erreur de lecture est isolée au dossier
                     stats[lab]["errors"] += 1
@@ -382,7 +456,14 @@ def import_stream():
 
                 # Table et colonnes : toute modification de structure écrit d'abord les lignes en attente
                 try:
-                    columns = build_columns(merged, reg.labels)
+                    if lab in profils:
+                        # Types et libellés imposés par le profil
+                        p = profils[lab]
+                        labels_p = {c.cible: c.libelle or c.cible for c in p.colonnes}
+                        columns = [{"id": col, "fields": {"label": labels_p.get(col, col), "type": types[col]}}
+                                   for col in merged.columns]
+                    else:
+                        columns = build_columns(merged, reg.labels)
                     if not exists[lab]:
                         yield from flush(lab)
                         tables[lab] = create_table(doc_id, tables[lab], columns, grist_token)
@@ -390,10 +471,12 @@ def import_stream():
                     if set(merged.columns) - colmap[lab].keys():
                         yield from flush(lab)
                         colmap[lab].update(ensure_columns(doc_id, tables[lab], columns, grist_token))
-                        known_cols[lab].update(colmap[lab].values())
-                        col_types[lab] = column_types(list_columns(doc_id, tables[lab], grist_token))
-                    # Texte (« 2A », « 01 ») attendu dans une colonne créée numérique : passage en Texte
-                    to_text = [colmap[lab].get(c["id"], c["id"]) for c in columns
+                        grist_cols = list_columns(doc_id, tables[lab], grist_token)
+                        known_cols[lab] = data_columns(grist_cols)
+                        col_types[lab] = column_types(grist_cols)
+                    # Texte (« 2A », « 01 ») attendu dans une colonne créée numérique : passage en Texte.
+                    # Jamais avec un profil : la table peut appartenir à un autre outil (ex. OTP).
+                    to_text = [] if lab in profils else [colmap[lab].get(c["id"], c["id"]) for c in columns
                                if c["fields"]["type"] == "Text"
                                and col_types[lab].get(colmap[lab].get(c["id"], c["id"])) in NUMERIC_TYPES]
                     if to_text:
@@ -420,12 +503,23 @@ def import_stream():
                 pending = sum(len(e["records"]) for e in buffers[lab])
                 if pending and pending + len(records) > BATCH_SIZE:
                     yield from flush(lab)
-                buffers[lab].append({"step": step_, "num": num, "records": records, "old_ids": old_ids})
+                buffers[lab].append({"step": step_, "num": num, "records": records, "old_ids": old_ids,
+                                     "warnings": warnings})
                 if (sum(len(e["records"]) for e in buffers[lab]) >= BATCH_SIZE
                         or time.monotonic() - last_flush[lab] >= FLUSH_SECONDS):
                     yield from flush(lab)
 
         try:
+            # Profils : relus dans Grist (la table cible remplace le nom de table par défaut)
+            if job["profiles"]:
+                loaded, _ = load_profiles(doc_id, grist_token)
+                for lab, nom in job["profiles"].items():
+                    if lab not in labels:
+                        continue
+                    if nom not in loaded:
+                        raise ValueError(f"profil « {nom} » introuvable dans le document Grist")
+                    profils[lab] = loaded[nom]
+                    tables[lab] = loaded[nom].table_cible
             existing_tables = list_tables(doc_id, grist_token)
             for lab in labels:
                 real = find_table(tables[lab], existing_tables)
@@ -434,7 +528,7 @@ def import_stream():
                     # Les en-têtes déjà présents dans Grist gardent leur colonne
                     grist_cols = list_columns(doc_id, real, grist_token)
                     registries[lab].seed(grist_cols)
-                    known_cols[lab] = {c["id"] for c in grist_cols}
+                    known_cols[lab] = data_columns(grist_cols)
                     col_types[lab] = column_types(grist_cols)
                     # Doublons : tous les n° de dossier déjà importés, en une requête
                     if on_duplicate != "append":

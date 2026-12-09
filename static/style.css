@@ -351,3 +351,12 @@ main section {
 main section h2:focus {
   outline: none;
 }
+
+/* Profils d'import */
+.sqrrl-profile-group {
+  max-width: 40rem;
+}
+.sqrrl-warning,
+.sqrrl-log-warn {
+  color: var(--text-default-warning);
+}

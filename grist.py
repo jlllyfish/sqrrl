@@ -118,6 +118,11 @@ def ensure_columns(doc_id: str, table_id: str, columns: list[dict], api_key: str
 NUMERIC_TYPES = ("Int", "Numeric")
 
 
+def data_columns(columns: list[dict]) -> set[str]:
+    """IDs des colonnes de données (hors colonnes formules et colonnes vides), depuis list_columns."""
+    return {c["id"] for c in columns if not (c.get("fields") or {}).get("isFormula")}
+
+
 def column_types(columns: list[dict]) -> dict[str, str]:
     """{id de colonne: type Grist} depuis le résultat de list_columns."""
     return {c["id"]: (c.get("fields") or {}).get("type", "Any") for c in columns}
@@ -151,33 +156,45 @@ def convert_columns_to_text(doc_id: str, table_id: str, col_ids: list[str], api_
 
 # ── Lignes ────────────────────────────────────────────────────────────────────
 
+def get_records(doc_id: str, table_id: str, api_key: str) -> list[dict]:
+    """Toutes les lignes d'une table : [{"id", "fields"}]."""
+    r = _http.get(_url(doc_id, "tables", table_id, "records"), headers=_headers(api_key), timeout=TIMEOUT)
+    r.raise_for_status()
+    return r.json().get("records", [])
+
+
 def existing_dossiers(doc_id: str, table_id: str, api_key: str) -> dict[int, list[int]]:
     """
-    {n° de dossier: [row IDs]} pour toute la table, en une requête : évite une vérification
-    de doublon par dossier pendant l'import. Utilise l'endpoint SQL (seulement 2 colonnes lues),
-    à défaut la liste complète des lignes.
+    {n° de dossier: [row IDs]} des lignes **écrites par Sqrrl** (`source_filename` rempli), en une requête.
+    Les autres lignes de la table (ex. celles d'OTP dans une table partagée) ne comptent pas comme
+    doublons et ne sont jamais supprimées en mode Remplacer.
+    Endpoint SQL (2 colonnes lues), à défaut la liste complète des lignes.
     """
     out: dict[int, list[int]] = {}
 
     def add(row_id, num):
         try:
-            out.setdefault(int(num), []).append(row_id)
+            out.setdefault(int(float(str(num).strip())), []).append(row_id)
         except (TypeError, ValueError):
             pass  # cellule vide ou en erreur
 
     r = _http.get(_url(doc_id, "sql"), headers=_headers(api_key), timeout=TIMEOUT,
-                  params={"q": f'SELECT id, dossier_number FROM "{table_id}"'})
+                  params={"q": f'SELECT id, dossier_number FROM "{table_id}" '
+                               "WHERE source_filename IS NOT NULL AND source_filename != ''"})
     if r.ok:
         for rec in r.json().get("records", []):
             f = rec.get("fields") or {}
             add(f.get("id"), f.get("dossier_number"))
         return out
+    # SQL indisponible, ou colonne source_filename absente (aucune ligne Sqrrl)
     r = _http.get(_url(doc_id, "tables", table_id, "records"), headers=_headers(api_key), timeout=TIMEOUT)
     if r.status_code == 404:
         return out
     r.raise_for_status()
     for rec in r.json().get("records", []):
-        add(rec["id"], (rec.get("fields") or {}).get("dossier_number"))
+        f = rec.get("fields") or {}
+        if f.get("source_filename"):
+            add(rec["id"], f.get("dossier_number"))
     return out
 
 
@@ -263,10 +280,11 @@ def df_to_records(df: pd.DataFrame, colmap: dict[str, str] | None = None,
     """
     Lignes prêtes pour Grist. Les colonnes de la table absentes du fichier (`all_cols`) sont
     envoyées vides : sans cela, Grist y met la valeur par défaut (0 pour une colonne numérique).
-    `target_types` : types des colonnes Grist ; une colonne Texte reçoit du texte (13 → « 13 »).
+    `target_types` : types des colonnes Grist ; chaque valeur est envoyée au type de sa colonne
+    (13 → « 13 » dans une colonne Texte), à défaut au type déduit du fichier.
     """
     keys = [(colmap or {}).get(c, c) for c in df.columns]
-    types = {c: "Text" if (target_types or {}).get(k) == "Text" else infer_grist_type(df[c])
+    types = {c: (target_types or {}).get(k) or infer_grist_type(df[c])
              for c, k in zip(df.columns, keys, strict=True)}
     empty = {c: None for c in all_cols if c not in keys and c not in ("id", "manualSort")}
     return [
