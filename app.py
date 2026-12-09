@@ -152,6 +152,12 @@ def index():
     return render_template("index.html")
 
 
+@app.route("/export")
+def export_widget():
+    """Vue personnalisée Grist : exporte une colonne de texte en fichier .txt (une valeur par ligne)."""
+    return render_template("export.html")
+
+
 @app.route("/api/meta", methods=["POST"])
 def get_meta():
     body = request.json or {}

@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sqrrl — Export .txt</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='dsfr/dsfr.min.css') }}" />
+    <link rel="stylesheet" href="{{ url_for('static', filename='dsfr/utility/icons/icons-system/icons-system.min.css') }}" />
+    <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+    <style>
+      body { padding: 1rem 1.25rem; }
+      .apercu {
+        font-family: ui-monospace, Menlo, Consolas, monospace;
+        font-size: 0.75rem;
+        line-height: 1.4;
+        background: var(--background-alt-grey);
+        border: 1px solid var(--border-default-grey);
+        padding: 0.5rem 0.75rem;
+        white-space: pre;
+        overflow-x: auto;
+        max-height: 12rem;
+        tab-size: 4;
+      }
+      .reglages { display: flex; gap: 1rem; flex-wrap: wrap; align-items: flex-end; }
+      .reglages .fr-input-group, .reglages .fr-select-group { margin-bottom: 0; flex: 1 1 14rem; }
+    </style>
+  </head>
+  <body>
+    <h1 class="fr-h5 fr-mb-1w">Export en fichier texte</h1>
+    <p class="fr-text--sm fr-text-mention--grey fr-mb-2w" id="aide">
+      Chaque valeur de la colonne choisie devient une ligne du fichier, sans en-tête ni guillemets,
+      dans l'ordre et avec les filtres de cette vue.
+    </p>
+
+    <div id="non-configure" class="fr-alert fr-alert--info fr-alert--sm fr-mb-2w">
+      <p>Choisissez la <b>colonne à exporter</b> dans le panneau de droite de cette vue (« Données de la vue »).</p>
+    </div>
+
+    <div id="pret" hidden>
+      <div class="reglages fr-mb-2w">
+        <div class="fr-input-group">
+          <label class="fr-label" for="nom">Nom du fichier</label>
+          <input class="fr-input" id="nom" type="text" value="export.txt" />
+        </div>
+        <div class="fr-select-group">
+          <label class="fr-label" for="fin">Fin de ligne</label>
+          <select class="fr-select" id="fin">
+            <option value="crlf">Windows (CRLF)</option>
+            <option value="lf">Linux / macOS (LF)</option>
+          </select>
+        </div>
+      </div>
+
+      <p class="fr-text--sm fr-mb-1w"><b id="compte">0 ligne</b> à exporter <span id="vides" class="fr-text-mention--grey"></span></p>
+      <div class="apercu fr-mb-2w" id="apercu" aria-label="Aperçu des premières lignes"></div>
+
+      <ul class="fr-btns-group fr-btns-group--inline fr-btns-group--sm">
+        <li><button class="fr-btn" id="telecharger">Télécharger le fichier</button></li>
+        <li><button class="fr-btn fr-btn--secondary" id="copier">Copier le texte</button></li>
+      </ul>
+      <p class="fr-text--xs fr-text-mention--grey fr-mt-1w" id="message" role="status"></p>
+    </div>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+      let lignes = [];
+
+      grist.ready({
+        requiredAccess: "read table",
+        columns: [
+          {
+            name: "ligne",
+            title: "Colonne à exporter",
+            type: "Any",
+            description: "Chaque valeur non vide devient une ligne du fichier",
+          },
+        ],
+      });
+
+      // Réglages mémorisés dans la vue (partagés par les utilisateurs du document)
+      grist.onOptions((options) => {
+        if (options?.nom) $("nom").value = options.nom;
+        if (options?.fin) $("fin").value = options.fin;
+      });
+      const sauver = () => grist.setOptions({ nom: $("nom").value.trim(), fin: $("fin").value }).catch(() => {});
+      $("nom").addEventListener("change", sauver);
+      $("fin").addEventListener("change", sauver);
+
+      grist.onRecords((records) => {
+        const mapped = grist.mapColumnNames(records);
+        $("non-configure").hidden = !!mapped;
+        $("pret").hidden = !mapped;
+        if (!mapped) return;
+        const valeurs = mapped.map((r) => r.ligne);
+        lignes = valeurs
+          .filter((v) => v !== null && v !== undefined && String(v) !== "")
+          .map((v) => String(v).replace(/\r?\n/g, " ")); // une valeur = une ligne, toujours
+        const vides = valeurs.length - lignes.length;
+        $("compte").textContent = `${lignes.length} ligne${lignes.length > 1 ? "s" : ""}`;
+        $("vides").textContent = vides ? `(${vides} ligne${vides > 1 ? "s" : ""} vide${vides > 1 ? "s" : ""} ignorée${vides > 1 ? "s" : ""})` : "";
+        const extrait = lignes.slice(0, 8).join("\n") + (lignes.length > 8 ? `\n… (${lignes.length - 8} de plus)` : "");
+        $("apercu").textContent = extrait || "(aucune ligne)";
+        $("telecharger").disabled = $("copier").disabled = !lignes.length;
+        $("message").textContent = "";
+      });
+
+      function contenu() {
+        const fin = $("fin").value === "lf" ? "\n" : "\r\n";
+        return lignes.join(fin) + fin;
+      }
+
+      $("telecharger").addEventListener("click", () => {
+        const nom = $("nom").value.trim() || "export.txt";
+        // UTF-8 sans BOM
+        const blob = new Blob([contenu()], { type: "text/plain;charset=utf-8" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = /\.\w+$/.test(nom) ? nom : nom + ".txt";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+        $("message").textContent = `${lignes.length} ligne(s) exportée(s) dans « ${a.download} ». ` +
+          "Si rien ne se télécharge, utilisez « Copier le texte » et collez-le dans un fichier .txt (UTF-8).";
+      });
+
+      $("copier").addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(contenu());
+          $("message").textContent = "Texte copié : collez-le dans un éditeur et enregistrez en .txt (UTF-8).";
+        } catch {
+          // Presse-papiers refusé dans le cadre : sélection manuelle de l'aperçu complet
+          $("apercu").textContent = contenu();
+          const range = document.createRange();
+          range.selectNodeContents($("apercu"));
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+          $("message").textContent = "Copie automatique impossible ici : le texte complet est sélectionné, faites Ctrl+C.";
+        }
+      });
+    </script>
+  </body>
+</html>

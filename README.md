@@ -62,6 +62,14 @@ contrôles et calculs se font dans Grist, en colonnes formules.
 - avec un profil, Sqrrl ne change jamais le type d'une colonne existante ;
 - aucune valeur n'est envoyée aux colonnes formules.
 
+## Vue « Export .txt » pour Grist
+
+`/export` est une vue personnalisée Grist qui transforme une colonne de texte en fichier : une valeur par ligne,
+sans en-tête ni guillemets, en UTF-8, dans l'ordre et avec les filtres de la vue (ex. lignes au format d'import
+SLS calculées par formule). Dans Grist : « Ajouter une vue » → « Personnalisée » → URL `https://<sqrrl>/export`,
+accès « lecture de la table », puis choisir la colonne à exporter dans le panneau de la vue. Nom du fichier et fin
+de ligne (CRLF/LF) sont mémorisés dans la vue.
+
 ## Installation
 
 ```bash
