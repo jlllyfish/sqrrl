@@ -476,8 +476,8 @@ def import_stream():
                         exists[lab] = True
                     if set(merged.columns) - colmap[lab].keys():
                         yield from flush(lab)
-                        colmap[lab].update(ensure_columns(doc_id, tables[lab], columns, grist_token))
-                        grist_cols = list_columns(doc_id, tables[lab], grist_token)
+                        mapping, grist_cols = ensure_columns(doc_id, tables[lab], columns, grist_token)
+                        colmap[lab].update(mapping)
                         known_cols[lab] = data_columns(grist_cols)
                         col_types[lab] = column_types(grist_cols)
                     # Texte (« 2A », « 01 ») attendu dans une colonne créée numérique : passage en Texte.

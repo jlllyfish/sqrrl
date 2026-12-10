@@ -13,7 +13,7 @@ Import des pièces jointes tableur (.xlsx, .xls, .ods, .csv, .txt tabulé) d'une
    - la table est créée si besoin, les colonnes nouvelles sont ajoutées au fil de l'eau ;
    - doublons (même `dossier_number`) : **Ignorer**, **Remplacer** (nouvelles lignes insérées avant suppression des anciennes) ou **Ajouter quand même**.
    - PJ téléchargées en parallèle (2 à la fois par défaut, variable `DOWNLOAD_WORKERS`, 16 dossiers d'avance ;
-     jusqu'à 3 essais par fichier ; si les connexions simultanées sont coupées, la suite passe en un par un), doublons repérés en une requête au départ
+     jusqu'à 3 essais par fichier ; si les connexions simultanées sont coupées, la suite passe en un par un), doublons repérés au départ via l'API SQL de Grist (2 colonnes lues, par pages)
      (les dossiers ignorés ne sont pas téléchargés), lignes écrites dans Grist par lots (≤ 500 lignes ou toutes les 3 s) ;
      si un lot est refusé, ses dossiers sont réécrits un à un pour isoler celui en erreur.
 

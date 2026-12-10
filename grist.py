@@ -41,6 +41,33 @@ def _chunks(items: list, size: int = BATCH_SIZE):
         yield items[i:i + size]
 
 
+SQL_PAGE = 10000
+
+
+def _sql_rows(doc_id: str, table_id: str, col_ids: list[str], api_key: str,
+              where: str = "") -> list[dict] | None:
+    """
+    Lit seulement `id` et les colonnes demandées via l'endpoint SQL (lecture seule), par pages
+    triées par id : chaque requête reste courte et tient sous le délai SQL du serveur Grist
+    (1 s par défaut, qu'un client peut réduire mais pas allonger). `where` : condition SQL en plus.
+    None si l'endpoint refuse (SQL indisponible, colonne absente…).
+    """
+    cols = ", ".join(f'"{c}"' for c in col_ids)
+    cond = f" AND ({where})" if where else ""
+    query = f'SELECT id, {cols} FROM "{table_id}" WHERE id > ?{cond} ORDER BY id LIMIT ?'
+    rows, last = [], 0
+    while True:
+        r = _http.post(_url(doc_id, "sql"), headers=_headers(api_key), timeout=TIMEOUT,
+                       json={"sql": query, "args": [last, SQL_PAGE]})
+        if not r.ok:
+            return None
+        page = [rec.get("fields") or {} for rec in r.json().get("records", [])]
+        rows.extend(page)
+        if len(page) < SQL_PAGE:
+            return rows
+        last = page[-1]["id"]
+
+
 # ── Document ──────────────────────────────────────────────────────────────────
 
 def get_doc(doc_id: str, api_key: str) -> dict:
@@ -86,12 +113,15 @@ def list_columns(doc_id: str, table_id: str, api_key: str) -> list[dict]:
     return r.json().get("columns", [])
 
 
-def ensure_columns(doc_id: str, table_id: str, columns: list[dict], api_key: str) -> dict[str, str]:
+def ensure_columns(doc_id: str, table_id: str, columns: list[dict],
+                   api_key: str) -> tuple[dict[str, str], list[dict]]:
     """
     Vérifie que les colonnes existent dans la table, crée les manquantes.
-    Retourne {id voulu: id réel Grist}.
+    Retourne ({id voulu: id réel Grist}, colonnes de la table au format list_columns) : la liste
+    lue au départ complétée des colonnes créées, sans relire la table.
     """
     existing = list_columns(doc_id, table_id, api_key)
+    all_cols = list(existing)
     by_id = {c["id"]: c["id"] for c in existing}
     by_label = {(c.get("fields") or {}).get("label"): c["id"] for c in existing}
 
@@ -112,7 +142,8 @@ def ensure_columns(doc_id: str, table_id: str, columns: list[dict], api_key: str
         r.raise_for_status()
         for col, created in zip(missing, r.json().get("columns", []), strict=False):
             mapping[col["id"]] = created["id"]
-    return mapping
+            all_cols.append({"id": created["id"], "fields": {**col["fields"], "isFormula": False}})
+    return mapping, all_cols
 
 
 NUMERIC_TYPES = ("Int", "Numeric")
@@ -133,20 +164,20 @@ def convert_columns_to_text(doc_id: str, table_id: str, col_ids: list[str], api_
     Passe des colonnes numériques en Texte et réécrit leurs valeurs en texte propre (13 → « 13 »),
     pour qu'elles acceptent ensuite des codes comme « 2A », « 1bis » ou « 01 » sans les altérer.
     """
-    r = _http.get(_url(doc_id, "tables", table_id, "records"), headers=_headers(api_key), timeout=TIMEOUT)
-    r.raise_for_status()
-    records = r.json().get("records", [])
+    # Seules les colonnes converties sont lues (SQL) ; à défaut, toute la table
+    rows = _sql_rows(doc_id, table_id, col_ids, api_key)
+    if rows is None:
+        rows = [{**(rec.get("fields") or {}), "id": rec["id"]} for rec in get_records(doc_id, table_id, api_key)]
 
     r = _http.patch(_url(doc_id, "tables", table_id, "columns"), headers=_headers(api_key), timeout=TIMEOUT,
                        json={"columns": [{"id": c, "fields": {"type": "Text"}} for c in col_ids]})
     r.raise_for_status()
 
     updates = []
-    for rec in records:
-        fields = {c: to_cell(rec["fields"].get(c), "Text") for c in col_ids
-                  if rec["fields"].get(c) is not None}
+    for row in rows:
+        fields = {c: to_cell(row.get(c), "Text") for c in col_ids if row.get(c) is not None}
         if fields:
-            updates.append({"id": rec["id"], "fields": fields})
+            updates.append({"id": row["id"], "fields": fields})
     for chunk in _chunks(updates):
         r = _http.patch(_url(doc_id, "tables", table_id, "records"), json={"records": chunk},
                            headers=_headers(api_key), timeout=TIMEOUT)
@@ -168,7 +199,8 @@ def existing_dossiers(doc_id: str, table_id: str, api_key: str) -> dict[int, lis
     {n° de dossier: [row IDs]} des lignes **écrites par Sqrrl** (`source_filename` rempli), en une requête.
     Les autres lignes de la table (ex. celles d'OTP dans une table partagée) ne comptent pas comme
     doublons et ne sont jamais supprimées en mode Remplacer.
-    Endpoint SQL (2 colonnes lues), à défaut la liste complète des lignes.
+    Endpoint SQL (2 colonnes lues, par pages pour rester sous son délai), à défaut la liste
+    complète des lignes.
     """
     out: dict[int, list[int]] = {}
 
@@ -178,12 +210,10 @@ def existing_dossiers(doc_id: str, table_id: str, api_key: str) -> dict[int, lis
         except (TypeError, ValueError):
             pass  # cellule vide ou en erreur
 
-    r = _http.get(_url(doc_id, "sql"), headers=_headers(api_key), timeout=TIMEOUT,
-                  params={"q": f'SELECT id, dossier_number FROM "{table_id}" '
-                               "WHERE source_filename IS NOT NULL AND source_filename != ''"})
-    if r.ok:
-        for rec in r.json().get("records", []):
-            f = rec.get("fields") or {}
+    rows = _sql_rows(doc_id, table_id, ["dossier_number"], api_key,
+                     where="source_filename IS NOT NULL AND source_filename != ''")
+    if rows is not None:
+        for f in rows:
             add(f.get("id"), f.get("dossier_number"))
         return out
     # SQL indisponible, ou colonne source_filename absente (aucune ligne Sqrrl)
