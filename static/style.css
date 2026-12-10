@@ -146,17 +146,26 @@
   transition: width 0.3s ease;
 }
 
+/* Comptage en cours : barre entière qui pulse sur place, pour ne pas ressembler à une progression */
 .sqrrl-progress-bar.indeterminate {
-  width: 40%;
-  animation: indeterminate 1.2s ease-in-out infinite;
+  width: 100%;
+  transition: none;
+  animation: sqrrl-pulse 0.9s ease-in-out infinite alternate;
 }
 
-@keyframes indeterminate {
-  0% {
-    transform: translateX(-100%);
+@keyframes sqrrl-pulse {
+  from {
+    opacity: 0.15;
   }
-  100% {
-    transform: translateX(300%);
+  to {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sqrrl-progress-bar.indeterminate {
+    animation: none;
+    opacity: 0.3;
   }
 }
 

@@ -702,6 +702,15 @@ $("btn-import").addEventListener("click", async () => {
   bar.style.width = ""; // laisse la classe « indeterminate » fixer la largeur pendant le comptage
   bar.style.background = "";
   bar.classList.add("indeterminate");
+  // Fin du comptage : la barre repasse à 0 % d'un coup (sans rétrécir en animation) avant de progresser
+  const stopIndeterminate = () => {
+    if (!bar.classList.contains("indeterminate")) return;
+    bar.style.transition = "none";
+    bar.classList.remove("indeterminate");
+    bar.style.width = "0%";
+    void bar.offsetWidth; // applique la largeur avant de rétablir la transition
+    bar.style.transition = "";
+  };
   let total = null;
   const fmt = (n) => n.toLocaleString("fr-FR");
   const setProgress = (step) => {
@@ -740,7 +749,7 @@ $("btn-import").addEventListener("click", async () => {
   const finish = () => {
     finished = true;
     es.close();
-    bar.classList.remove("indeterminate");
+    stopIndeterminate();
     updateImportBtn();
   };
 
@@ -756,7 +765,7 @@ $("btn-import").addEventListener("click", async () => {
     }
     if (msg.type === "count") {
       total = msg.total;
-      bar.classList.remove("indeterminate");
+      stopIndeterminate();
       setProgress(0);
     }
     if (msg.type === "progress") {
